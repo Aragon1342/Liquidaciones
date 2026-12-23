@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.pyo
+build/
+dist/
+*.spec
+output/
+data/
+*.xlsx
+*.pdf
+.venv/
+venv/
+.env

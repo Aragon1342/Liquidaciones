@@ -1,0 +1,92 @@
+name: Build and Release Windows Executable
+
+on:
+  push:
+    tags:
+      - '*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt pyinstaller
+
+      - name: Build Liquidaciones.exe
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name Liquidaciones --add-data "static;static" --hidden-import "app.calculations" --hidden-import "app.excel_generator" --hidden-import "app.pdf_generator" --hidden-import "server" desktop_app.py
+
+      - name: Smoke test Liquidaciones.exe
+        shell: pwsh
+        run: |
+          $proc = Start-Process -FilePath "dist\Liquidaciones.exe" -ArgumentList "--no-browser --port 18769" -PassThru
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:18769/api/salud" -TimeoutSec 2
+                if ($resp.estado -eq "ok") {
+                  $ready = $true
+                  Write-Host "Salud OK - RAM: $($resp.memoria_mb) MB"
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ready) { throw "El ejecutable no respondio en /api/salud" }
+
+            $homeResp = Invoke-WebRequest -Uri "http://127.0.0.1:18769/" -UseBasicParsing -TimeoutSec 5
+            if ($homeResp.StatusCode -ne 200) { throw "GET / devolvio $($homeResp.StatusCode)" }
+
+            $payload = @{
+              empresa = "PLASTICOS GAMA / Deptos."
+              periodo = "14 al 19 de Dic"
+              porcentaje_comision = 7
+              recibos = @(
+                @{
+                  correlativo = 1
+                  fecha_cobro = "14/12/2026"
+                  cliente = "Cliente CI"
+                  documentos = "10*01"
+                  pagos = @(@{ monto = "1,000.00"; forma_pago = "Efectivo" })
+                }
+              )
+            } | ConvertTo-Json -Depth 6
+
+            $genResp = Invoke-RestMethod -Uri "http://127.0.0.1:18769/api/generar" -Method Post -ContentType "application/json" -Body $payload -TimeoutSec 15
+            if (-not (Test-Path $genResp.archivos.excel.ruta)) { throw "No se genero el Excel" }
+            if (-not (Test-Path $genResp.archivos.pdf.ruta)) { throw "No se genero el PDF" }
+            Write-Host "Generacion OK: $($genResp.archivos.excel.nombre)"
+
+            Invoke-RestMethod -Uri "http://127.0.0.1:18769/api/cerrar" -Method Post -TimeoutSec 5 | Out-Null
+            Start-Sleep -Seconds 5
+          } finally {
+            if ($proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force
+            }
+          }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Liquidaciones ${{ github.ref_name }}
+          files: dist/Liquidaciones.exe
+          body: |
+            Version ${{ github.ref_name }} de Liquidaciones para Windows.
+
+            Descarga el archivo **Liquidaciones.exe**, colocalo en una carpeta con permisos de escritura (por ejemplo `C:\Liquidaciones\`) y ejecutalo directamente.
+
+            - Misma interfaz de escritorio con pestanas de **Recibos de caja** y **Boletas de deposito**.
+            - Guardado automatico en disco (`data/borrador_actual.json` con respaldo `.bak.json`).
+            - Generacion de Excel contable clasico y PDF en tamano Carta vertical multipagina (sin firmas).
+            - Nombres automaticos `<Empresa> - <Periodo>` y explorador nativo Guardar como.

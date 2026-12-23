@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Liquidaciones</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Barra superior compacta -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="app-title">Liquidaciones</span>
+        <div class="inline-meta">
+          <label class="inline-field inline-empresa">
+            <span>Empresa</span>
+            <input type="text" id="empresa" value="PLASTICOS GAMA / Deptos." placeholder="Nombre de la empresa">
+          </label>
+          <label class="inline-field inline-periodo">
+            <span>Periodo</span>
+            <input type="text" id="periodo" placeholder="Ej. 07 al 12 de Dic">
+          </label>
+          <label class="inline-field inline-pct">
+            <span>Comision %</span>
+            <input type="number" id="porcentaje" value="7" min="0" max="100" step="0.1">
+          </label>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <span id="save-status" class="status-tag">Sin cambios</span>
+        <span id="ram-badge" class="status-tag" title="Memoria utilizada por el servidor">RAM: -- MB</span>
+        <button type="button" id="btn-sample" class="btn btn-toolbar">Ejemplo</button>
+        <button type="button" id="btn-clear" class="btn btn-toolbar btn-danger-text">Limpiar</button>
+      </div>
+    </header>
+
+    <!-- Barra de pestanas -->
+    <nav class="tabbar" role="tablist" aria-label="Secciones del programa">
+      <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="recibos">
+        <span>Recibos de caja</span>
+        <span id="tab-recibos-count" class="tab-count">0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="boletas">
+        <span>Boletas de deposito</span>
+        <span id="tab-boletas-count" class="tab-count">0</span>
+        <span id="tab-cuadre-pill" class="tab-pill hidden"></span>
+      </button>
+    </nav>
+
+    <!-- Vista 1: Recibos de caja (diseno original intacto) -->
+    <main id="view-recibos" class="workspace">
+      <!-- Panel izquierdo: Captura de recibo -->
+      <aside class="panel panel-form">
+        <div class="panel-header">
+          <h2 id="form-title">Nuevo recibo</h2>
+          <span id="editing-indicator" class="edit-tag hidden">Editando</span>
+        </div>
+
+        <div class="panel-body">
+          <form id="recibo-form" novalidate>
+            <div class="form-section">
+              <div class="step-label">1. Datos del recibo</div>
+              <div class="row-2">
+                <div class="field">
+                  <label for="correlativo">Correlativo</label>
+                  <input type="number" id="correlativo" min="1" step="1" required placeholder="Ej. 101">
+                </div>
+                <div class="field">
+                  <label for="fecha-cobro">Fecha de cobro</label>
+                  <div class="date-control">
+                    <input type="text" id="fecha-cobro" class="date-input" placeholder="DD/MM/AAAA" maxlength="10" inputmode="numeric" autocomplete="off" required>
+                    <button type="button" class="date-btn" data-target="fecha-cobro" title="Abrir calendario" aria-label="Abrir calendario">
+                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <rect x="2" y="3" width="12" height="11" rx="1.2"></rect>
+                        <line x1="2" y1="6.5" x2="14" y2="6.5"></line>
+                        <line x1="5" y1="1.5" x2="5" y2="4"></line>
+                        <line x1="11" y1="1.5" x2="11" y2="4"></line>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="cliente">Nombre del cliente</label>
+                <input type="text" id="cliente" required placeholder="Nombre completo del cliente">
+              </div>
+
+              <div class="field">
+                <label for="documentos">Documentos cancelados</label>
+                <input type="text" id="documentos" required placeholder="Ej. 10*182 - 11*55">
+              </div>
+            </div>
+
+            <div class="form-section">
+              <div class="section-row">
+                <span class="step-label">2. Pago(s)</span>
+                <button type="button" id="btn-add-pago" class="btn btn-sm btn-secondary">+ Agregar otro pago</button>
+              </div>
+              <div id="pagos-container" class="pagos-list"></div>
+            </div>
+
+            <div id="form-error" class="alert alert-error hidden" role="alert"></div>
+
+            <div class="form-footer">
+              <button type="submit" id="btn-submit-recibo" class="btn btn-primary btn-block">Agregar recibo</button>
+              <button type="button" id="btn-cancel-edit" class="btn btn-secondary btn-block hidden">Cancelar edicion</button>
+            </div>
+          </form>
+        </div>
+      </aside>
+
+      <!-- Panel derecho: Tabla con scroll interno + barra fija de acciones/resumen -->
+      <section class="panel panel-list">
+        <div class="panel-header list-header">
+          <div class="list-title-group">
+            <h2>Recibos registrados</h2>
+            <span id="count-badge" class="count-tag">0 recibos</span>
+          </div>
+          <div class="search-wrap">
+            <input type="search" id="search-input" placeholder="Buscar por recibo, cliente o doc..." autocomplete="off">
+          </div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="col-center w-recibo">Recibo</th>
+                <th class="col-center w-fecha">Fecha</th>
+                <th class="w-cliente">Cliente</th>
+                <th class="w-docs">Documentos</th>
+                <th class="col-right w-monto">Monto</th>
+                <th class="col-center w-forma">Forma de pago</th>
+                <th class="col-center w-banco">Banco</th>
+                <th class="col-center w-dest">Dest.</th>
+                <th class="col-center w-num">Num. Doc.</th>
+                <th class="col-center w-fdep">Fecha dep.</th>
+                <th class="col-center w-acc">Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="recibos-tbody">
+              <tr class="empty-row">
+                <td colspan="11">No hay recibos registrados. Ingrese el primero en el panel izquierdo.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Barra inferior fija -->
+        <div class="footer-panel">
+          <div id="generate-error" class="alert alert-error hidden" role="alert"></div>
+
+          <div id="result-strip" class="result-strip hidden">
+            <div class="result-metrics">
+              <div class="metric">
+                <span class="metric-label">Total cobrado</span>
+                <strong id="kpi-total" class="metric-value">Q 0.00</strong>
+              </div>
+              <div class="metric">
+                <span id="kpi-comision-label" class="metric-label">Comision (7%)</span>
+                <strong id="kpi-comision" class="metric-value">Q 0.00</strong>
+              </div>
+              <div class="metric">
+                <span class="metric-label">Efectivo</span>
+                <strong id="kpi-efectivo" class="metric-value">Q 0.00</strong>
+              </div>
+              <div class="metric metric-main">
+                <span id="kpi-depositar-label" class="metric-label">Total a depositar</span>
+                <strong id="kpi-depositar" class="metric-value">Q 0.00</strong>
+              </div>
+            </div>
+
+            <div class="result-subrow">
+              <span id="kpi-depositar-note" class="result-note"></span>
+              <div class="download-actions">
+                <a id="link-excel" class="btn btn-sm btn-secondary" href="#" download>Guardar Excel (.xlsx)</a>
+                <a id="link-pdf" class="btn btn-sm btn-secondary" href="#" download>Guardar PDF (.pdf)</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="action-bar">
+            <div class="action-hint">
+              <span id="subtotal-preview">Total capturado: Q 0.00</span>
+            </div>
+            <button type="button" id="btn-generar" class="btn btn-primary btn-generate" disabled>
+              Calcular y Generar Excel + PDF
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Vista 2: Boletas de deposito (cuadre de efectivo) -->
+    <main id="view-boletas" class="workspace hidden">
+      <aside class="panel panel-form">
+        <div class="panel-header">
+          <h2 id="boleta-form-title">Nueva boleta de deposito</h2>
+          <span id="boleta-editing-indicator" class="edit-tag hidden">Editando</span>
+        </div>
+
+        <div class="panel-body">
+          <form id="boleta-form" novalidate>
+            <div id="boleta-mode-switch" class="mode-switch" role="group" aria-label="Modo de ingreso de boletas">
+              <button type="button" class="mode-btn active" data-bmode="single">Individual</button>
+              <button type="button" class="mode-btn" data-bmode="batch">Lote consecutivo</button>
+            </div>
+
+            <div class="form-section">
+              <div class="step-label">1. Datos del deposito</div>
+
+              <div class="field">
+                <label for="b-banco">Banco</label>
+                <select id="b-banco">
+                  <option value="Banrural">Banrural</option>
+                  <option value="BI">BI</option>
+                  <option value="GYT">GYT</option>
+                </select>
+              </div>
+
+              <div class="row-2">
+                <div class="field">
+                  <label for="b-destino">Destino</label>
+                  <select id="b-destino">
+                    <option value="KM">KM</option>
+                    <option value="DG">DG</option>
+                    <option value="DJG">DJG</option>
+                    <option value="">Sin destino</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="b-fecha">Fecha de deposito</label>
+                  <div class="date-control">
+                    <input type="text" id="b-fecha" class="date-input" placeholder="DD/MM/AAAA" maxlength="10" inputmode="numeric" autocomplete="off" required>
+                    <button type="button" class="date-btn" data-target="b-fecha" title="Abrir calendario" aria-label="Abrir calendario">
+                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <rect x="2" y="3" width="12" height="11" rx="1.2"></rect>
+                        <line x1="2" y1="6.5" x2="14" y2="6.5"></line>
+                        <line x1="5" y1="1.5" x2="5" y2="4"></line>
+                        <line x1="11" y1="1.5" x2="11" y2="4"></line>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Modo individual -->
+              <div id="boleta-single-block" class="mode-block">
+                <div class="field">
+                  <label for="b-correlativo">Correlativo / Num. boleta</label>
+                  <input type="text" id="b-correlativo" placeholder="Ej. 50516501 o 50516501-02-03" required>
+                </div>
+
+                <div class="field">
+                  <label for="b-monto">Monto (Q)</label>
+                  <input type="text" inputmode="decimal" id="b-monto" class="p-monto" placeholder="0.00" required>
+                </div>
+
+                <button type="button" id="btn-fill-saldo" class="btn btn-sm btn-secondary btn-block hidden">
+                  Completar saldo pendiente (Q 0.00)
+                </button>
+              </div>
+
+              <!-- Modo lote consecutivo -->
+              <div id="boleta-batch-block" class="mode-block hidden">
+                <div class="row-2">
+                  <div class="field">
+                    <label for="b-batch-start">Correlativo inicial</label>
+                    <input type="text" id="b-batch-start" placeholder="Ej. 50516501" autocomplete="off">
+                  </div>
+                  <div class="field">
+                    <label for="b-batch-count">Cuantas boletas</label>
+                    <input type="number" id="b-batch-count" min="2" max="50" step="1" value="5">
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="b-batch-base">Monto base por boleta (Q)</label>
+                  <div class="batch-base-row">
+                    <input type="text" inputmode="decimal" id="b-batch-base" class="p-monto" placeholder="0.00">
+                    <button type="button" id="btn-apply-base" class="btn btn-sm btn-secondary">Aplicar a todas</button>
+                  </div>
+                </div>
+
+                <div id="b-batch-preview-wrap" class="batch-preview-wrap">
+                  <div class="batch-preview-head">
+                    <span>Vista previa editable</span>
+                    <span class="batch-preview-hint">Puedes cambiar cada monto o quitar filas</span>
+                  </div>
+                  <div id="b-batch-list" class="batch-list"></div>
+                  <div id="b-batch-summary" class="batch-summary">Total del lote: Q 0.00</div>
+                </div>
+              </div>
+            </div>
+
+            <div id="boleta-form-error" class="alert alert-error hidden" role="alert"></div>
+
+            <div class="form-footer">
+              <button type="submit" id="btn-submit-boleta" class="btn btn-primary btn-block">Agregar boleta</button>
+              <button type="button" id="btn-cancel-boleta-edit" class="btn btn-secondary btn-block hidden">Cancelar edicion</button>
+            </div>
+          </form>
+        </div>
+      </aside>
+
+      <section class="panel panel-list">
+        <div class="panel-header list-header">
+          <div class="list-title-group">
+            <h2>Boletas registradas y cuadre</h2>
+            <span id="boletas-count-badge" class="count-tag">0 boletas</span>
+          </div>
+          <span id="cuadre-status-badge" class="cuadre-badge">Sin recibos</span>
+        </div>
+
+        <div class="cuadre-bar">
+          <div class="cuadre-item">
+            <span class="metric-label">Efectivo cobrado</span>
+            <strong id="c-efectivo" class="cuadre-value">Q 0.00</strong>
+          </div>
+          <div class="cuadre-item">
+            <span id="c-comision-label" class="metric-label">Comision (7%)</span>
+            <strong id="c-comision" class="cuadre-value">Q 0.00</strong>
+          </div>
+          <div class="cuadre-item">
+            <span class="metric-label">Meta a depositar</span>
+            <strong id="c-meta" class="cuadre-value">Q 0.00</strong>
+          </div>
+          <div class="cuadre-item">
+            <span class="metric-label">Depositado en boletas</span>
+            <strong id="c-depositado" class="cuadre-value">Q 0.00</strong>
+          </div>
+          <div id="c-diff-box" class="cuadre-item cuadre-diff">
+            <span id="c-diff-label" class="metric-label">Cuadre / Diferencia</span>
+            <strong id="c-diff" class="cuadre-value">Q 0.00</strong>
+          </div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="col-center w-cant">No.</th>
+                <th class="col-center w-fecha">Fecha</th>
+                <th>Banco</th>
+                <th>Correlativo / Boleta(s)</th>
+                <th class="col-center w-dest">Dest.</th>
+                <th class="col-right w-monto">Monto</th>
+                <th class="col-right w-saldo">Saldo restante</th>
+                <th class="col-center w-acc">Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="boletas-tbody">
+              <tr class="empty-row">
+                <td colspan="8">No hay boletas de deposito registradas. Agregue la primera en el panel izquierdo.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="footer-panel">
+          <div id="generate-error-b" class="alert alert-error hidden" role="alert"></div>
+
+          <div id="result-strip-b" class="result-strip hidden">
+            <div class="result-subrow result-subrow-clean">
+              <span id="result-note-b" class="result-note"></span>
+              <div class="download-actions">
+                <a id="link-excel-b" class="btn btn-sm btn-secondary" href="#" download>Guardar Excel (.xlsx)</a>
+                <a id="link-pdf-b" class="btn btn-sm btn-secondary" href="#" download>Guardar PDF (.pdf)</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="action-bar">
+            <div class="action-hint">
+              <span id="boletas-subtotal-preview">Depositado: Q 0.00 | 0 boletas</span>
+            </div>
+            <button type="button" id="btn-generar-b" class="btn btn-primary btn-generate" disabled>
+              Calcular y Generar Excel + PDF
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Calendario ligero reutilizable en espanol -->
+  <div id="calendar-popover" class="calendar-popover hidden" role="dialog" aria-label="Selector de fecha">
+    <div class="cal-header">
+      <button type="button" id="cal-prev" class="cal-nav" title="Mes anterior" aria-label="Mes anterior">&lt;</button>
+      <span id="cal-month-label" class="cal-month-label"></span>
+      <button type="button" id="cal-next" class="cal-nav" title="Mes siguiente" aria-label="Mes siguiente">&gt;</button>
+    </div>
+    <div class="cal-weekdays">
+      <span>Lu</span><span>Ma</span><span>Mi</span><span>Ju</span><span>Vi</span><span>Sa</span><span>Do</span>
+    </div>
+    <div id="cal-grid" class="cal-grid"></div>
+    <div class="cal-footer">
+      <button type="button" id="cal-today" class="btn btn-sm btn-secondary">Hoy</button>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
