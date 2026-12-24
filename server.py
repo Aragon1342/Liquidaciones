@@ -30,7 +30,21 @@ else:
     RESOURCE_DIR = APP_DIR
 
 def _resolve_writable_root() -> Path:
-    """Usa la carpeta de la app si permite escritura; si no, %LOCALAPPDATA%\\Liquidaciones."""
+    """En modo .exe usa %LOCALAPPDATA%\\Liquidaciones para persistencia estable entre rutas y OneDrive."""
+    if getattr(sys, "frozen", False):
+        target_root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Liquidaciones"
+        target_data = target_root / "data"
+        target_data.mkdir(parents=True, exist_ok=True)
+        # Migracion unica si existia un borrador junto al .exe
+        legacy_draft = APP_DIR / "data" / "borrador_actual.json"
+        target_draft = target_data / "borrador_actual.json"
+        if not target_draft.is_file() and legacy_draft.is_file():
+            try:
+                shutil.copy2(legacy_draft, target_draft)
+            except OSError:
+                pass
+        return target_root
+
     test_dir = APP_DIR / "data"
     try:
         test_dir.mkdir(parents=True, exist_ok=True)
@@ -110,7 +124,7 @@ def is_idle_beyond(seconds: float) -> bool:
 
 def _default_draft() -> dict:
     return {
-        "empresa": "PLASTICOS GAMA / Deptos.",
+        "empresa": "",
         "periodo": "",
         "porcentaje_comision": 7,
         "recibos": [],
@@ -183,7 +197,24 @@ def _write_draft_atomic(payload: dict) -> dict:
             except OSError:
                 pass
 
-        os.replace(tmp_path, DRAFT_FILE)
+        replaced = False
+        for _ in range(5):
+            try:
+                os.replace(tmp_path, DRAFT_FILE)
+                replaced = True
+                break
+            except PermissionError:
+                time.sleep(0.05)
+
+        if not replaced:
+            with open(DRAFT_FILE, "w", encoding="utf-8") as f:
+                f.write(serialized)
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     return {
         "ok": True,

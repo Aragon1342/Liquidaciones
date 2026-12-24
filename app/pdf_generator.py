@@ -326,15 +326,14 @@ def generar_pdf(
     elements.append(main_table)
 
     # Resumen financiero compacto alineado a la derecha, sin banner oscuro ni firmas
-    pct_label = f"{resumen.porcentaje_comision.normalize()}%"
     summary_rows = [
-        [
-            Paragraph(f"Comision ({pct_label})", cell_left),
-            Paragraph(_fmt_q(resumen.comision), cell_right),
-        ],
         [
             Paragraph("Efectivo recibido", cell_left),
             Paragraph(_fmt_q(resumen.total_efectivo), cell_right),
+        ],
+        [
+            Paragraph("Comision", cell_left),
+            Paragraph(_fmt_q(resumen.comision), cell_right),
         ],
         [
             Paragraph("Total a depositar", bold_left),
@@ -377,13 +376,12 @@ def generar_pdf(
     # Seccion de boletas de deposito y cuadre de efectivo (solo si hay boletas)
     if liquidacion.boletas_deposito:
         bol_col_widths = [
-            0.45 * inch,  # Cant.
-            0.68 * inch,  # Fecha
-            1.65 * inch,  # Banco / Cuenta
-            2.07 * inch,  # Correlativo / Boleta(s)
-            0.45 * inch,  # Dest.
-            1.25 * inch,  # Monto
-            1.25 * inch,  # Saldo
+            0.45 * inch,  # No.
+            0.75 * inch,  # Fecha
+            1.65 * inch,  # Banco
+            2.85 * inch,  # Correlativo / Boleta(s)
+            0.60 * inch,  # Dest.
+            1.50 * inch,  # Monto
         ]
         bol_data = [
             [
@@ -393,21 +391,19 @@ def generar_pdf(
                 "",
                 "",
                 "",
-                "",
             ],
             [
-                Paragraph("Cant.", hdr_style),
+                Paragraph("No.", hdr_style),
                 Paragraph("Fecha", hdr_style),
-                Paragraph("Banco / Cuenta", hdr_style),
+                Paragraph("Banco", hdr_style),
                 Paragraph("Correlativo / Boleta(s)", hdr_style),
                 Paragraph("Dest.", hdr_style),
                 Paragraph("Monto", hdr_style),
-                Paragraph("Saldo", hdr_style),
             ],
         ]
         bol_style = [
-            ("SPAN", (0, 0), (6, 0)),
-            ("BOX", (0, 0), (6, 0), 1.0, BLACK),
+            ("SPAN", (0, 0), (5, 0)),
+            ("BOX", (0, 0), (5, 0), 1.0, BLACK),
             ("BACKGROUND", (0, 0), (-1, 0), colors.white),
             ("BACKGROUND", (0, 1), (-1, 1), HEADER_BG),
             ("GRID", (0, 1), (-1, 1), 0.8, BLACK),
@@ -418,20 +414,16 @@ def generar_pdf(
             ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ]
 
-        acumulado = Decimal("0.00")
         b_cursor = 2
-        for boleta in liquidacion.boletas_deposito:
-            acumulado += boleta.monto
-            running_saldo = resumen.total_a_depositar - acumulado
+        for b_idx, boleta in enumerate(liquidacion.boletas_deposito, start=1):
             bol_data.append(
                 [
-                    Paragraph(str(boleta.cantidad_boletas), cell_center),
+                    Paragraph(str(b_idx), cell_center),
                     Paragraph(_fmt_date(boleta.fecha_deposito), cell_center),
                     Paragraph(escape(boleta.banco_cuenta), cell_left),
                     Paragraph(escape(boleta.correlativo), cell_center),
                     Paragraph(escape(boleta.destino or ""), cell_center),
                     Paragraph(_fmt_q(boleta.monto), cell_right),
-                    Paragraph(_fmt_q(running_saldo), cell_right),
                 ]
             )
             b_cursor += 1
@@ -456,13 +448,12 @@ def generar_pdf(
         bol_tot_idx = b_cursor
         bol_data.append(
             [
-                Paragraph(str(resumen.total_boletas_count), bold_right),
+                Paragraph(str(len(liquidacion.boletas_deposito)), bold_right),
                 Paragraph(f"TOTAL DEPOSITADO ({estado_texto})", bold_right),
                 "",
                 "",
                 "",
                 Paragraph(_fmt_q(resumen.total_depositado_boletas), bold_right),
-                Paragraph(_fmt_q(resumen.diferencia_cuadre), bold_right),
             ]
         )
         bol_style.extend(

@@ -3,6 +3,7 @@ name: Build and Release Windows Executable
 on:
   push:
     tags:
+      - 'v*.*.*'
       - '*.*.*'
 
 permissions:
@@ -24,7 +25,7 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -r requirements.txt pyinstaller
 
       - name: Build Liquidaciones.exe
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name Liquidaciones --add-data "static;static" --hidden-import "app.calculations" --hidden-import "app.excel_generator" --hidden-import "app.pdf_generator" --hidden-import "server" desktop_app.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --icon "static/favicon.ico" --name Liquidaciones --add-data "static;static" --hidden-import "app.calculations" --hidden-import "app.excel_generator" --hidden-import "app.pdf_generator" --hidden-import "server" desktop_app.py
 
       - name: Smoke test Liquidaciones.exe
         shell: pwsh
@@ -49,7 +50,7 @@ jobs:
             if ($homeResp.StatusCode -ne 200) { throw "GET / devolvio $($homeResp.StatusCode)" }
 
             $payload = @{
-              empresa = "PLASTICOS GAMA / Deptos."
+              empresa = "Empresa Demo"
               periodo = "14 al 19 de Dic"
               porcentaje_comision = 7
               recibos = @(

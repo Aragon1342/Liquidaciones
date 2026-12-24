@@ -1,6 +1,7 @@
 (() => {
   "use strict";
 
+  const DRAFT_CACHE_KEY = "liquidaciones_draft_v2";
   const LEGACY_STORAGE_KEY = "liquidaciones_draft_v1";
   const MONTHS_ES = [
     "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
@@ -33,8 +34,6 @@
   const elPeriodo = document.getElementById("periodo");
   const elPorcentaje = document.getElementById("porcentaje");
   const elSaveStatus = document.getElementById("save-status");
-  const elRamBadge = document.getElementById("ram-badge");
-  const elBtnSample = document.getElementById("btn-sample");
   const elBtnClear = document.getElementById("btn-clear");
 
   const elForm = document.getElementById("recibo-form");
@@ -458,23 +457,68 @@
     };
   }
 
+  function saveLocalMirror(payload) {
+    try {
+      localStorage.setItem(DRAFT_CACHE_KEY, JSON.stringify(payload));
+    } catch (_) {
+      // Sin accion si localStorage no esta disponible
+    }
+  }
+
+  function clearLocalMirror() {
+    try {
+      localStorage.removeItem(DRAFT_CACHE_KEY);
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } catch (_) {
+      // Sin accion
+    }
+  }
+
+  function readLocalMirror() {
+    for (const key of [DRAFT_CACHE_KEY, LEGACY_STORAGE_KEY]) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object") continue;
+        const recibos = Array.isArray(parsed.recibos) ? parsed.recibos : [];
+        const boletas = Array.isArray(parsed.boletas_deposito) ? parsed.boletas_deposito : [];
+        if (recibos.length > 0 || boletas.length > 0) {
+          return {
+            empresa: parsed.empresa || "",
+            periodo: parsed.periodo || "",
+            porcentaje_comision:
+              parsed.porcentaje_comision !== undefined
+                ? parsed.porcentaje_comision
+                : parsed.porcentaje,
+            recibos,
+            boletas_deposito: boletas,
+          };
+        }
+      } catch (_) {
+        continue;
+      }
+    }
+    return null;
+  }
+
   async function saveDraftToServer() {
+    const payload = buildDraftPayload();
+    saveLocalMirror(payload);
     setSaveStatus("Guardando...");
     try {
       const res = await fetch("/api/borrador", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildDraftPayload()),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || "Error al guardar");
       }
-      setSaveStatus("Guardado en disco", "saved");
-      try {
-        localStorage.removeItem(LEGACY_STORAGE_KEY);
-      } catch (_) {
-        // Sin accion
+      setSaveStatus("Progreso guardado", "saved");
+      if (data.ruta) {
+        elSaveStatus.title = `Archivo de respaldo: ${data.ruta}`;
       }
     } catch (_) {
       setSaveStatus("Error al guardar", "error");
@@ -482,6 +526,7 @@
   }
 
   function scheduleDraftSave() {
+    saveLocalMirror(buildDraftPayload());
     if (state.saveTimer) clearTimeout(state.saveTimer);
     setSaveStatus("Pendiente...");
     state.saveTimer = setTimeout(() => {
@@ -492,11 +537,13 @@
 
   async function loadDraftFromServer() {
     try {
-      const res = await fetch("/api/borrador");
+      const res = await fetch("/api/borrador", { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       const data = await res.json();
 
-      if (data.empresa) elEmpresa.value = data.empresa;
+      if (data.empresa !== undefined && data.empresa !== "") {
+        elEmpresa.value = data.empresa;
+      }
       if (data.periodo !== undefined) elPeriodo.value = data.periodo;
       if (data.porcentaje_comision !== undefined) {
         elPorcentaje.value = data.porcentaje_comision;
@@ -510,17 +557,21 @@
       const serverRecibos = Array.isArray(data.recibos) ? data.recibos : [];
       if (serverRecibos.length > 0 || serverBoletas.length > 0) {
         state.recibos = serverRecibos.map(normalizeReciboDates);
-        setSaveStatus("Guardado en disco", "saved");
+        saveLocalMirror(buildDraftPayload());
+        setSaveStatus("Progreso guardado", "saved");
         return;
       }
 
-      // Migracion unica desde localStorage si el servidor aun no tiene datos
-      const legacy = readLegacyDraft();
-      if (legacy && legacy.recibos.length > 0) {
-        if (legacy.empresa) elEmpresa.value = legacy.empresa;
-        if (legacy.periodo) elPeriodo.value = legacy.periodo;
-        if (legacy.porcentaje !== undefined) elPorcentaje.value = legacy.porcentaje;
-        state.recibos = legacy.recibos.map(normalizeReciboDates);
+      // Si el servidor no tiene registros, intentar recuperar del espejo local
+      const mirror = readLocalMirror();
+      if (mirror) {
+        if (mirror.empresa) elEmpresa.value = mirror.empresa;
+        if (mirror.periodo) elPeriodo.value = mirror.periodo;
+        if (mirror.porcentaje_comision !== undefined) {
+          elPorcentaje.value = mirror.porcentaje_comision;
+        }
+        state.recibos = mirror.recibos.map(normalizeReciboDates);
+        state.boletas_deposito = mirror.boletas_deposito.map(normalizeBoleta);
         await saveDraftToServer();
         return;
       }
@@ -530,32 +581,23 @@
       }
 
       if (data.ultima_actualizacion) {
-        setSaveStatus("Guardado en disco", "saved");
+        setSaveStatus("Progreso guardado", "saved");
       } else {
-        setSaveStatus("Listo");
+        setSaveStatus("Sin cambios");
       }
     } catch (_) {
       // Respaldo si el servidor no responde
-      const legacy = readLegacyDraft();
-      if (legacy) {
-        if (legacy.empresa) elEmpresa.value = legacy.empresa;
-        if (legacy.periodo) elPeriodo.value = legacy.periodo;
-        if (legacy.porcentaje !== undefined) elPorcentaje.value = legacy.porcentaje;
-        state.recibos = legacy.recibos.map(normalizeReciboDates);
+      const mirror = readLocalMirror();
+      if (mirror) {
+        if (mirror.empresa) elEmpresa.value = mirror.empresa;
+        if (mirror.periodo) elPeriodo.value = mirror.periodo;
+        if (mirror.porcentaje_comision !== undefined) {
+          elPorcentaje.value = mirror.porcentaje_comision;
+        }
+        state.recibos = mirror.recibos.map(normalizeReciboDates);
+        state.boletas_deposito = mirror.boletas_deposito.map(normalizeBoleta);
       }
       setSaveStatus("Sin conexion al disco", "error");
-    }
-  }
-
-  function readLegacyDraft() {
-    try {
-      const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || !Array.isArray(parsed.recibos)) return null;
-      return parsed;
-    } catch (_) {
-      return null;
     }
   }
 
@@ -1450,10 +1492,6 @@
       noteB.textContent = `Archivo listo: ${baseLabel}`;
     }
 
-    if (data.memoria_mb !== undefined) {
-      elRamBadge.textContent = `RAM: ${data.memoria_mb} MB`;
-    }
-
     elResultStrip.classList.remove("hidden");
     elResultStripB.classList.remove("hidden");
   }
@@ -1553,11 +1591,11 @@
 
   async function refreshHealth() {
     try {
-      const res = await fetch("/api/salud");
+      const res = await fetch("/api/salud", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
-      if (data.memoria_mb !== undefined) {
-        elRamBadge.textContent = `RAM: ${data.memoria_mb} MB`;
+      if (data.ruta_borrador) {
+        elSaveStatus.title = `Archivo de respaldo: ${data.ruta_borrador}`;
       }
     } catch (_) {
       // Sin accion
@@ -1771,212 +1809,6 @@
     });
   });
 
-  elBtnSample.addEventListener("click", async () => {
-    elEmpresa.value = "PLASTICOS GAMA / Deptos.";
-    elPeriodo.value = "07 al 12 de Dic";
-    elPorcentaje.value = "7";
-    state.recibos = [
-      {
-        correlativo: 45,
-        fecha_cobro: "08/12/2026",
-        cliente: "Noe Tol Macario",
-        documentos: "10*177",
-        pagos: [
-          {
-            monto: 25508.8,
-            forma_pago: "Efectivo",
-            destino: "",
-            numero_documento: "",
-            fecha_deposito: "",
-          },
-        ],
-      },
-      {
-        correlativo: 46,
-        fecha_cobro: "08/12/2026",
-        cliente: "Hector Garcia",
-        documentos: "10*108 - 10*206",
-        pagos: [
-          {
-            monto: 44541,
-            forma_pago: "Efectivo",
-            destino: "",
-            numero_documento: "",
-            fecha_deposito: "",
-          },
-        ],
-      },
-      {
-        correlativo: 47,
-        fecha_cobro: "09/12/2026",
-        cliente: "Gloria Rodas",
-        documentos: "11*55",
-        pagos: [
-          {
-            monto: 12605.6,
-            forma_pago: "Transferencia",
-            banco: "BI",
-            destino: "SA",
-            numero_documento: "58557503",
-            fecha_deposito: "09/12/2026",
-          },
-        ],
-      },
-      {
-        correlativo: 48,
-        fecha_cobro: "09/12/2026",
-        cliente: "Rony Carrillo",
-        documentos: "10*186 - 10*41",
-        pagos: [
-          {
-            monto: 21943.2,
-            forma_pago: "Efectivo",
-            banco: "",
-            destino: "",
-            numero_documento: "",
-            fecha_deposito: "",
-          },
-        ],
-      },
-      {
-        correlativo: 49,
-        fecha_cobro: "09/12/2026",
-        cliente: "Distribuidora La Palma",
-        documentos: "11*70",
-        pagos: [
-          {
-            monto: 18400,
-            forma_pago: "Cheque",
-            banco: "GYT",
-            destino: "SA",
-            numero_documento: "40012988",
-            fecha_deposito: "09/12/2026",
-          },
-        ],
-      },
-      {
-        correlativo: 106,
-        fecha_cobro: "09/12/2026",
-        cliente: "Carlos Pelico",
-        documentos: "10*212",
-        pagos: [
-          {
-            monto: 15000,
-            forma_pago: "Deposito",
-            banco: "Banrural",
-            destino: "KM",
-            numero_documento: "11363560",
-            fecha_deposito: "08/12/2026",
-          },
-          {
-            monto: 8500,
-            forma_pago: "Deposito",
-            banco: "BI",
-            destino: "SA",
-            numero_documento: "11417443",
-            fecha_deposito: "08/12/2026",
-          },
-        ],
-      },
-      {
-        correlativo: 108,
-        fecha_cobro: "10/12/2026",
-        cliente: "Juan Carl Gonzalez",
-        documentos: "10*154",
-        pagos: [
-          {
-            monto: 16000,
-            forma_pago: "Efectivo",
-            destino: "",
-            numero_documento: "",
-            fecha_deposito: "",
-          },
-        ],
-      },
-      {
-        correlativo: 112,
-        fecha_cobro: "10/12/2026",
-        cliente: "Tony Ramos",
-        documentos: "10*130",
-        pagos: [
-          {
-            monto: 22000,
-            forma_pago: "Efectivo",
-            destino: "",
-            numero_documento: "",
-            fecha_deposito: "",
-          },
-        ],
-      },
-    ];
-    state.boletas_deposito = [
-      {
-        cantidad_boletas: 1,
-        monto: 20000,
-        banco_cuenta: "Banrural",
-        correlativo: "50516501",
-        destino: "KM",
-        fecha_deposito: "10/12/2026",
-      },
-      {
-        cantidad_boletas: 1,
-        monto: 20000,
-        banco_cuenta: "Banrural",
-        correlativo: "50516502",
-        destino: "KM",
-        fecha_deposito: "10/12/2026",
-      },
-      {
-        cantidad_boletas: 1,
-        monto: 20000,
-        banco_cuenta: "Banrural",
-        correlativo: "50516503",
-        destino: "KM",
-        fecha_deposito: "11/12/2026",
-      },
-      {
-        cantidad_boletas: 1,
-        monto: 10000,
-        banco_cuenta: "Banrural",
-        correlativo: "50516504",
-        destino: "KM",
-        fecha_deposito: "11/12/2026",
-      },
-      {
-        cantidad_boletas: 1,
-        monto: 20000,
-        banco_cuenta: "BI",
-        correlativo: "73914249",
-        destino: "KM",
-        fecha_deposito: "11/12/2026",
-      },
-      {
-        cantidad_boletas: 1,
-        monto: 10000,
-        banco_cuenta: "BI",
-        correlativo: "73914250",
-        destino: "KM",
-        fecha_deposito: "12/12/2026",
-      },
-      {
-        cantidad_boletas: 1,
-        monto: 10000,
-        banco_cuenta: "GYT",
-        correlativo: "50516505",
-        destino: "KM",
-        fecha_deposito: "12/12/2026",
-      },
-    ];
-    state.lastGenerated = null;
-    elResultStrip.classList.add("hidden");
-    elResultStripB.classList.add("hidden");
-    renderTable();
-    renderBoletasTable();
-    resetForm();
-    resetBoletaForm();
-    await saveDraftToServer();
-  });
-
   elBtnClear.addEventListener("click", async () => {
     if (
       (state.recibos.length > 0 || state.boletas_deposito.length > 0) &&
@@ -1987,6 +1819,7 @@
     state.recibos = [];
     state.boletas_deposito = [];
     state.lastGenerated = null;
+    clearLocalMirror();
     elPeriodo.value = getCurrentWeekPeriod();
     elResultStrip.classList.add("hidden");
     elResultStripB.classList.add("hidden");
@@ -2015,14 +1848,25 @@
     resetBoletaForm();
     refreshHealth();
 
-    // Latido ligero y senal de cierre para modo ejecutable
+    // Latido ligero, guardado inmediato y senal de cierre para modo ejecutable
     setInterval(() => {
       fetch("/api/ping", { method: "POST" }).catch(() => {});
     }, 5000);
-    window.addEventListener("pagehide", () => {
+
+    let closingSent = false;
+    function flushAndSignalClose() {
+      const payload = buildDraftPayload();
+      saveLocalMirror(payload);
       if (navigator.sendBeacon) {
-        navigator.sendBeacon("/api/cerrar");
+        const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+        navigator.sendBeacon("/api/borrador", blob);
+        if (!closingSent) {
+          closingSent = true;
+          navigator.sendBeacon("/api/cerrar");
+        }
       }
-    });
+    }
+    window.addEventListener("beforeunload", flushAndSignalClose);
+    window.addEventListener("pagehide", flushAndSignalClose);
   })();
 })();

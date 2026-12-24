@@ -232,23 +232,22 @@ def generar_excel(
     # Bloque de resumen financiero (sin encabezado oscuro ni firmas)
     summary_start = total_row + 2
     pct_ratio = liquidacion.porcentaje_comision / Decimal("100")
-    pct_label = f"{liquidacion.porcentaje_comision.normalize()}%"
 
-    com_row = summary_start
-    ef_row = summary_start + 1
+    ef_row = summary_start
+    com_row = summary_start + 1
     dep_row = summary_start + 2
 
     summary_rows = [
         (
-            com_row,
-            f"Comision ({pct_label})",
-            f"=ROUND(F{total_row}*{pct_ratio}, 2)",
-            False,
-        ),
-        (
             ef_row,
             "Efectivo recibido",
             f'=SUMIF(G{first_data_row}:G{last_data_row},"Efectivo",F{first_data_row}:F{last_data_row})',
+            False,
+        ),
+        (
+            com_row,
+            "Comision",
+            f"=ROUND(F{total_row}*{pct_ratio}, 2)",
             False,
         ),
         (
@@ -332,15 +331,14 @@ def generar_excel(
         bol_hdr_row = bol_title_row + 1
         ws.row_dimensions[bol_hdr_row].height = 22
         ws.merge_cells(f"D{bol_hdr_row}:E{bol_hdr_row}")
-        ws.merge_cells(f"I{bol_hdr_row}:J{bol_hdr_row}")
+        ws.merge_cells(f"G{bol_hdr_row}:I{bol_hdr_row}")
         bol_headers = [
-            ("B", "Cant."),
+            ("B", "No."),
             ("C", "Fecha"),
-            ("D", "Banco / Cuenta"),
+            ("D", "Banco"),
             ("F", "Monto"),
-            ("G", "Saldo"),
-            ("H", "Dest."),
-            ("I", "Correlativo / Boleta(s)"),
+            ("G", "Correlativo / Boleta(s)"),
+            ("J", "Dest."),
         ]
         for col_letter, label in bol_headers:
             hc = ws[f"{col_letter}{bol_hdr_row}"]
@@ -350,8 +348,8 @@ def generar_excel(
         for col_idx in range(2, 11):
             c = ws.cell(row=bol_hdr_row, column=col_idx)
             c.fill = header_fill
-            is_left_grp = col_idx in (2, 3, 4, 6, 7, 8, 9)
-            is_right_grp = col_idx in (2, 3, 5, 6, 7, 8, 10)
+            is_left_grp = col_idx in (2, 3, 4, 6, 7, 10)
+            is_right_grp = col_idx in (2, 3, 5, 6, 9, 10)
             c.border = Border(
                 left=med_black if col_idx == 2 else (med_black if is_left_grp else None),
                 right=med_black if col_idx == 10 else (med_black if is_right_grp else None),
@@ -361,15 +359,15 @@ def generar_excel(
 
         first_bol_row = bol_hdr_row + 1
         cur_bol_row = first_bol_row
-        for boleta in liquidacion.boletas_deposito:
+        for b_idx, boleta in enumerate(liquidacion.boletas_deposito, start=1):
             ws.row_dimensions[cur_bol_row].height = 18
             ws.merge_cells(f"D{cur_bol_row}:E{cur_bol_row}")
-            ws.merge_cells(f"I{cur_bol_row}:J{cur_bol_row}")
+            ws.merge_cells(f"G{cur_bol_row}:I{cur_bol_row}")
 
-            c_cant = ws[f"B{cur_bol_row}"]
-            c_cant.value = boleta.cantidad_boletas
-            c_cant.number_format = INT_FMT
-            c_cant.alignment = Alignment(horizontal="center", vertical="center")
+            c_num_bol = ws[f"B{cur_bol_row}"]
+            c_num_bol.value = b_idx
+            c_num_bol.number_format = INT_FMT
+            c_num_bol.alignment = Alignment(horizontal="center", vertical="center")
 
             c_bfec = ws[f"C{cur_bol_row}"]
             c_bfec.value = _parse_date_obj(boleta.fecha_deposito)
@@ -385,29 +383,21 @@ def generar_excel(
             c_bmonto.number_format = CURRENCY_FMT
             c_bmonto.alignment = Alignment(horizontal="right", vertical="center")
 
-            c_bsaldo = ws[f"G{cur_bol_row}"]
-            if cur_bol_row == first_bol_row:
-                c_bsaldo.value = f"=F{dep_row}-F{cur_bol_row}"
-            else:
-                c_bsaldo.value = f"=G{cur_bol_row - 1}-F{cur_bol_row}"
-            c_bsaldo.number_format = CURRENCY_FMT
-            c_bsaldo.alignment = Alignment(horizontal="right", vertical="center")
-
-            c_bdest = ws[f"H{cur_bol_row}"]
-            c_bdest.value = boleta.destino or ""
-            c_bdest.alignment = Alignment(horizontal="center", vertical="center")
-
-            c_bcorr = ws[f"I{cur_bol_row}"]
+            c_bcorr = ws[f"G{cur_bol_row}"]
             c_bcorr.value = boleta.correlativo
             c_bcorr.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+            c_bdest = ws[f"J{cur_bol_row}"]
+            c_bdest.value = boleta.destino or ""
+            c_bdest.alignment = Alignment(horizontal="center", vertical="center")
 
             for col_idx in range(2, 11):
                 c = ws.cell(row=cur_bol_row, column=col_idx)
                 c.font = Font(name=font_name, size=9.5, color=black)
                 c.fill = white_fill
                 c.border = Border(
-                    left=med_black if col_idx == 2 else (thin_gray if col_idx not in (5, 10) else None),
-                    right=med_black if col_idx == 10 else (thin_gray if col_idx not in (4, 9) else None),
+                    left=med_black if col_idx == 2 else (thin_gray if col_idx in (3, 4, 6, 7, 10) else None),
+                    right=med_black if col_idx == 10 else (thin_gray if col_idx in (2, 3, 5, 6, 9) else None),
                     top=thin_gray,
                     bottom=thin_gray,
                 )
@@ -418,16 +408,16 @@ def generar_excel(
         bol_total_row = last_bol_row + 1
         ws.row_dimensions[bol_total_row].height = 20
         ws.merge_cells(f"C{bol_total_row}:E{bol_total_row}")
-        ws.merge_cells(f"H{bol_total_row}:J{bol_total_row}")
+        ws.merge_cells(f"G{bol_total_row}:J{bol_total_row}")
 
         c_tcant = ws[f"B{bol_total_row}"]
-        c_tcant.value = f"=SUM(B{first_bol_row}:B{last_bol_row})"
+        c_tcant.value = f"=COUNT(B{first_bol_row}:B{last_bol_row})"
         c_tcant.number_format = INT_FMT
         c_tcant.font = Font(name=font_name, size=9.5, bold=True, color=black)
         c_tcant.alignment = Alignment(horizontal="center", vertical="center")
 
         c_tlbl = ws[f"C{bol_total_row}"]
-        c_tlbl.value = "TOTAL DEPOSITADO / CUADRE"
+        c_tlbl.value = "TOTAL DEPOSITADO"
         c_tlbl.font = Font(name=font_name, size=9.5, bold=True, color=black)
         c_tlbl.alignment = Alignment(horizontal="right", vertical="center")
 
@@ -437,16 +427,10 @@ def generar_excel(
         c_tmonto.font = Font(name=font_name, size=9.5, bold=True, color=black)
         c_tmonto.alignment = Alignment(horizontal="right", vertical="center")
 
-        c_tsaldo = ws[f"G{bol_total_row}"]
-        c_tsaldo.value = f"=F{dep_row}-F{bol_total_row}"
-        c_tsaldo.number_format = CURRENCY_FMT
-        c_tsaldo.font = Font(name=font_name, size=9.5, bold=True, color=black)
-        c_tsaldo.alignment = Alignment(horizontal="right", vertical="center")
-
-        c_testado = ws[f"H{bol_total_row}"]
+        c_testado = ws[f"G{bol_total_row}"]
         c_testado.value = (
-            f'=IF(ROUND(G{bol_total_row},2)=0,"CUADRADO",'
-            f'IF(G{bol_total_row}>0,"FALTA DEPOSITAR","EXCEDENTE"))'
+            f'=IF(ROUND(F{dep_row}-F{bol_total_row},2)=0,"CUADRADO",'
+            f'IF(F{dep_row}-F{bol_total_row}>0,"FALTA DEPOSITAR","EXCEDENTE"))'
         )
         c_testado.font = Font(name=font_name, size=9.5, bold=True, color=black)
         c_testado.alignment = Alignment(horizontal="center", vertical="center")
@@ -455,8 +439,8 @@ def generar_excel(
             c = ws.cell(row=bol_total_row, column=col_idx)
             c.fill = header_fill
             c.border = Border(
-                left=med_black if col_idx == 2 else (thin_gray if col_idx in (3, 6, 7, 8) else None),
-                right=med_black if col_idx == 10 else (thin_gray if col_idx in (2, 5, 6, 7) else None),
+                left=med_black if col_idx == 2 else (thin_gray if col_idx in (3, 6, 7) else None),
+                right=med_black if col_idx == 10 else (thin_gray if col_idx in (2, 5, 6) else None),
                 top=thin_black,
                 bottom=double_black,
             )

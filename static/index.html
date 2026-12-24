@@ -4,6 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Liquidaciones</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -15,7 +18,7 @@
         <div class="inline-meta">
           <label class="inline-field inline-empresa">
             <span>Empresa</span>
-            <input type="text" id="empresa" value="PLASTICOS GAMA / Deptos." placeholder="Nombre de la empresa">
+            <input type="text" id="empresa" value="" placeholder="Nombre de la empresa">
           </label>
           <label class="inline-field inline-periodo">
             <span>Periodo</span>
@@ -30,8 +33,6 @@
 
       <div class="topbar-right">
         <span id="save-status" class="status-tag">Sin cambios</span>
-        <span id="ram-badge" class="status-tag" title="Memoria utilizada por el servidor">RAM: -- MB</span>
-        <button type="button" id="btn-sample" class="btn btn-toolbar">Ejemplo</button>
         <button type="button" id="btn-clear" class="btn btn-toolbar btn-danger-text">Limpiar</button>
       </div>
     </header>
@@ -325,7 +326,7 @@
             <strong id="c-comision" class="cuadre-value">Q 0.00</strong>
           </div>
           <div class="cuadre-item">
-            <span class="metric-label">Meta a depositar</span>
+            <span class="metric-label">Monto a depositar</span>
             <strong id="c-meta" class="cuadre-value">Q 0.00</strong>
           </div>
           <div class="cuadre-item">
