@@ -1,8 +1,8 @@
 (() => {
   "use strict";
 
-  const DRAFT_CACHE_KEY = "liquidaciones_draft_v2";
-  const LEGACY_STORAGE_KEY = "liquidaciones_draft_v1";
+  const DRAFT_CACHE_KEY = "liquidaciones_draft_v3";
+  const PREV_CACHE_KEYS = ["liquidaciones_draft_v2", "liquidaciones_draft_v1"];
   const MONTHS_ES = [
     "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
     "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
@@ -17,17 +17,41 @@
     Transferencia: ["KM", "DG", "DJG", "SA"],
   };
 
+  let tabCounter = 1;
+
+  function createEmptyTab(id = null, withCurrentWeek = true) {
+    const tabId = id || `liq-${Date.now()}-${tabCounter++}`;
+    return {
+      id: tabId,
+      empresa: "",
+      periodo: withCurrentWeek ? getCurrentWeekPeriod() : "",
+      porcentaje_comision: 7,
+      recibos: [],
+      editingIndex: -1,
+      filterText: "",
+      lastGenerated: null,
+      lastResult: null,
+    };
+  }
+
   const state = {
-    recibos: [],
-    boletas_deposito: [],
-    editingIndex: -1,
-    editingBoletaIndex: -1,
-    boletaMode: "single",
-    activeTab: "recibos",
-    filterText: "",
+    liquidaciones: [],
+    activeTabId: null,
     saveTimer: null,
-    lastGenerated: null,
   };
+
+  function getActiveTab() {
+    let tab = state.liquidaciones.find((t) => t.id === state.activeTabId);
+    if (!tab) {
+      if (state.liquidaciones.length === 0) {
+        const fresh = createEmptyTab("liq-1", true);
+        state.liquidaciones.push(fresh);
+      }
+      tab = state.liquidaciones[0];
+      state.activeTabId = tab.id;
+    }
+    return tab;
+  }
 
   // Referencias DOM
   const elEmpresa = document.getElementById("empresa");
@@ -35,6 +59,9 @@
   const elPorcentaje = document.getElementById("porcentaje");
   const elSaveStatus = document.getElementById("save-status");
   const elBtnClear = document.getElementById("btn-clear");
+
+  const elTabsList = document.getElementById("tabs-list");
+  const elBtnNewTab = document.getElementById("btn-new-tab");
 
   const elForm = document.getElementById("recibo-form");
   const elFormTitle = document.getElementById("form-title");
@@ -54,55 +81,11 @@
   const elCountBadge = document.getElementById("count-badge");
   const elSubtotalPreview = document.getElementById("subtotal-preview");
   const elBtnGenerar = document.getElementById("btn-generar");
+  const elBtnMasterMain = document.getElementById("btn-master-main");
+  const elMasterFileInput = document.getElementById("master-file-input");
   const elGenerateError = document.getElementById("generate-error");
+  const elGenerateSuccess = document.getElementById("generate-success");
   const elResultStrip = document.getElementById("result-strip");
-
-  // Pestanas y vista de boletas de deposito
-  const elTabButtons = document.querySelectorAll(".tab-btn[data-tab]");
-  const elViewRecibos = document.getElementById("view-recibos");
-  const elViewBoletas = document.getElementById("view-boletas");
-  const elTabRecibosCount = document.getElementById("tab-recibos-count");
-  const elTabBoletasCount = document.getElementById("tab-boletas-count");
-  const elTabCuadrePill = document.getElementById("tab-cuadre-pill");
-
-  const elBoletaForm = document.getElementById("boleta-form");
-  const elBoletaModeSwitch = document.getElementById("boleta-mode-switch");
-  const elBoletaModeBtns = document.querySelectorAll(".mode-btn[data-bmode]");
-  const elBoletaSingleBlock = document.getElementById("boleta-single-block");
-  const elBoletaBatchBlock = document.getElementById("boleta-batch-block");
-  const elBoletaFormTitle = document.getElementById("boleta-form-title");
-  const elBoletaEditBadge = document.getElementById("boleta-editing-indicator");
-  const elBMonto = document.getElementById("b-monto");
-  const elBBanco = document.getElementById("b-banco");
-  const elBCorrelativo = document.getElementById("b-correlativo");
-  const elBDestino = document.getElementById("b-destino");
-  const elBFecha = document.getElementById("b-fecha");
-  const elBtnFillSaldo = document.getElementById("btn-fill-saldo");
-  const elBBatchStart = document.getElementById("b-batch-start");
-  const elBBatchCount = document.getElementById("b-batch-count");
-  const elBBatchBase = document.getElementById("b-batch-base");
-  const elBtnApplyBase = document.getElementById("btn-apply-base");
-  const elBBatchList = document.getElementById("b-batch-list");
-  const elBBatchSummary = document.getElementById("b-batch-summary");
-  const elBoletaFormError = document.getElementById("boleta-form-error");
-  const elBtnSubmitBoleta = document.getElementById("btn-submit-boleta");
-  const elBtnCancelBoletaEdit = document.getElementById("btn-cancel-boleta-edit");
-
-  const elBoletasTbody = document.getElementById("boletas-tbody");
-  const elBoletasCountBadge = document.getElementById("boletas-count-badge");
-  const elBoletasSubtotalPreview = document.getElementById("boletas-subtotal-preview");
-  const elCuadreStatusBadge = document.getElementById("cuadre-status-badge");
-  const elCEfectivo = document.getElementById("c-efectivo");
-  const elCComisionLabel = document.getElementById("c-comision-label");
-  const elCComision = document.getElementById("c-comision");
-  const elCMeta = document.getElementById("c-meta");
-  const elCDepositado = document.getElementById("c-depositado");
-  const elCDiffBox = document.getElementById("c-diff-box");
-  const elCDiffLabel = document.getElementById("c-diff-label");
-  const elCDiff = document.getElementById("c-diff");
-  const elBtnGenerarB = document.getElementById("btn-generar-b");
-  const elGenerateErrorB = document.getElementById("generate-error-b");
-  const elResultStripB = document.getElementById("result-strip-b");
 
   // Calendario popover
   const elCalPopover = document.getElementById("calendar-popover");
@@ -141,21 +124,6 @@
       return `${monDay} al ${satDay} de ${monMonth}`;
     }
     return `${monDay} de ${monMonth} al ${satDay} de ${satMonth}`;
-  }
-
-  function incrementCorrelative(baseStr, offset) {
-    const clean = String(baseStr || "").trim();
-    if (!clean) return "";
-    if (offset === 0) return clean;
-    const match = clean.match(/^(.*?)(\d+)$/);
-    if (!match) {
-      return `${clean}-${offset + 1}`;
-    }
-    const prefix = match[1];
-    const digits = match[2];
-    const nextVal = BigInt(digits) + BigInt(offset);
-    const padded = String(nextVal).padStart(digits.length, "0");
-    return `${prefix}${padded}`;
   }
 
   function isoToDMY(value) {
@@ -235,7 +203,7 @@
     const todayD = now.getDate();
 
     const firstDay = new Date(viewYear, viewMonth, 1);
-    const startOffset = (firstDay.getDay() + 6) % 7; // Lunes = 0
+    const startOffset = (firstDay.getDay() + 6) % 7;
     const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
     const daysInPrev = new Date(viewYear, viewMonth, 0).getDate();
 
@@ -377,7 +345,6 @@
       const prev = input.value;
       const caret = input.selectionStart || 0;
 
-      // Contar caracteres significativos (digitos y primer punto) antes del cursor
       let sigBefore = 0;
       let dotSeen = false;
       for (let i = 0; i < caret; i++) {
@@ -430,6 +397,10 @@
     return div.innerHTML;
   }
 
+  function isAnticipo(docStr) {
+    return String(docStr || "").trim().toUpperCase() === "ANTICIPO";
+  }
+
   function showError(el, msg) {
     if (!msg) {
       el.textContent = "";
@@ -440,20 +411,100 @@
     }
   }
 
+  function showSuccess(msg) {
+    if (!msg) {
+      elGenerateSuccess.textContent = "";
+      elGenerateSuccess.classList.add("hidden");
+    } else {
+      elGenerateSuccess.textContent = msg;
+      elGenerateSuccess.classList.remove("hidden");
+    }
+  }
+
   function setSaveStatus(text, tone = "") {
     elSaveStatus.textContent = text;
     elSaveStatus.classList.remove("saved", "error");
     if (tone) elSaveStatus.classList.add(tone);
   }
 
-  // --- Persistencia en disco (/api/borrador) ---
+  // --- Normalizacion ---
+  function normalizeDestino(dest) {
+    const val = String(dest || "").trim().toUpperCase();
+    if (val === "DM") return "DG";
+    if (val === "DJM") return "DJG";
+    return val;
+  }
+
+  function normalizeBanco(raw, allowEmpty = false) {
+    const val = String(raw || "").trim().toLowerCase();
+    if (!val) return allowEmpty ? "" : "Banrural";
+    if (val === "bi" || val === "banco bi" || val === "banco industrial") return "BI";
+    if (val === "banrural" || val === "banco banrural" || val === "banrural s.a" || val === "banrural s.a.") return "Banrural";
+    if (val === "gyt" || val === "g&t" || val === "banco gyt" || val === "g&t continental") return "GYT";
+    return "Banrural";
+  }
+
+  function normalizeReciboDates(r) {
+    return {
+      correlativo: r.correlativo,
+      fecha_cobro: isoToDMY(r.fecha_cobro),
+      cliente: r.cliente || "",
+      documentos: r.documentos || "",
+      pagos: Array.isArray(r.pagos)
+        ? r.pagos.map((p) => {
+            const fp = p.forma_pago || "Efectivo";
+            return {
+              monto: Number(String(p.monto || 0).replace(/,/g, "")) || 0,
+              forma_pago: fp,
+              banco: fp === "Efectivo" ? "" : normalizeBanco(p.banco),
+              destino: normalizeDestino(p.destino),
+              numero_documento: p.numero_documento || "",
+              fecha_deposito: isoToDMY(p.fecha_deposito),
+            };
+          })
+        : [],
+    };
+  }
+
+  function normalizeTabFromServer(raw, idx) {
+    const recibos = Array.isArray(raw.recibos) ? raw.recibos.map(normalizeReciboDates) : [];
+    const pctRaw = raw.porcentaje_comision !== undefined ? raw.porcentaje_comision : raw.porcentaje;
+    const pct = pctRaw !== undefined && pctRaw !== "" && pctRaw !== null ? pctRaw : 7;
+    return {
+      id: String(raw.id || `liq-${idx}`),
+      empresa: String(raw.empresa || ""),
+      periodo: String(raw.periodo || ""),
+      porcentaje_comision: pct,
+      recibos,
+      editingIndex: -1,
+      filterText: "",
+      lastGenerated: null,
+      lastResult: null,
+    };
+  }
+
+  // --- Persistencia multipestana en disco (/api/borrador) ---
   function buildDraftPayload() {
     return {
-      empresa: elEmpresa.value.trim(),
-      periodo: elPeriodo.value.trim(),
-      porcentaje_comision: parseFloat(elPorcentaje.value || "7"),
-      recibos: state.recibos,
-      boletas_deposito: state.boletas_deposito,
+      version: 2,
+      active_tab_id: state.activeTabId,
+      liquidaciones: state.liquidaciones.map((t) => ({
+        id: t.id,
+        empresa: t.empresa,
+        periodo: t.periodo,
+        porcentaje_comision: parseFloat(t.porcentaje_comision || "7") || 0,
+        recibos: t.recibos,
+      })),
+    };
+  }
+
+  function buildActiveLiquidacionPayload() {
+    const tab = getActiveTab();
+    return {
+      empresa: tab.empresa.trim(),
+      periodo: tab.periodo.trim(),
+      porcentaje_comision: parseFloat(tab.porcentaje_comision || "7"),
+      recibos: tab.recibos,
     };
   }
 
@@ -468,31 +519,46 @@
   function clearLocalMirror() {
     try {
       localStorage.removeItem(DRAFT_CACHE_KEY);
-      localStorage.removeItem(LEGACY_STORAGE_KEY);
+      PREV_CACHE_KEYS.forEach((k) => localStorage.removeItem(k));
     } catch (_) {
       // Sin accion
     }
   }
 
   function readLocalMirror() {
-    for (const key of [DRAFT_CACHE_KEY, LEGACY_STORAGE_KEY]) {
+    for (const key of [DRAFT_CACHE_KEY, ...PREV_CACHE_KEYS]) {
       try {
         const raw = localStorage.getItem(key);
         if (!raw) continue;
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== "object") continue;
+
+        if (Array.isArray(parsed.liquidaciones) && parsed.liquidaciones.length > 0) {
+          const hasAny = parsed.liquidaciones.some(
+            (t) =>
+              (Array.isArray(t.recibos) && t.recibos.length > 0) ||
+              (t.empresa && String(t.empresa).trim() !== "")
+          );
+          if (hasAny) return parsed;
+        }
+
         const recibos = Array.isArray(parsed.recibos) ? parsed.recibos : [];
-        const boletas = Array.isArray(parsed.boletas_deposito) ? parsed.boletas_deposito : [];
-        if (recibos.length > 0 || boletas.length > 0) {
+        if (recibos.length > 0) {
           return {
-            empresa: parsed.empresa || "",
-            periodo: parsed.periodo || "",
-            porcentaje_comision:
-              parsed.porcentaje_comision !== undefined
-                ? parsed.porcentaje_comision
-                : parsed.porcentaje,
-            recibos,
-            boletas_deposito: boletas,
+            version: 2,
+            active_tab_id: "liq-1",
+            liquidaciones: [
+              {
+                id: "liq-1",
+                empresa: parsed.empresa || "",
+                periodo: parsed.periodo || "",
+                porcentaje_comision:
+                  parsed.porcentaje_comision !== undefined
+                    ? parsed.porcentaje_comision
+                    : parsed.porcentaje,
+                recibos,
+              },
+            ],
           };
         }
       } catch (_) {
@@ -535,49 +601,47 @@
     }, 300);
   }
 
+  function applyDraftData(data) {
+    if (Array.isArray(data.liquidaciones) && data.liquidaciones.length > 0) {
+      state.liquidaciones = data.liquidaciones.map((t, i) => normalizeTabFromServer(t, i + 1));
+      const wanted = data.active_tab_id;
+      state.activeTabId = state.liquidaciones.some((t) => t.id === wanted)
+        ? wanted
+        : state.liquidaciones[0].id;
+    } else {
+      const single = normalizeTabFromServer(data, 1);
+      state.liquidaciones = [single];
+      state.activeTabId = single.id;
+    }
+    tabCounter = state.liquidaciones.length + 1;
+  }
+
   async function loadDraftFromServer() {
     try {
       const res = await fetch("/api/borrador", { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       const data = await res.json();
+      applyDraftData(data);
 
-      if (data.empresa !== undefined && data.empresa !== "") {
-        elEmpresa.value = data.empresa;
-      }
-      if (data.periodo !== undefined) elPeriodo.value = data.periodo;
-      if (data.porcentaje_comision !== undefined) {
-        elPorcentaje.value = data.porcentaje_comision;
-      }
-
-      const serverBoletas = Array.isArray(data.boletas_deposito)
-        ? data.boletas_deposito
-        : [];
-      state.boletas_deposito = serverBoletas.map(normalizeBoleta);
-
-      const serverRecibos = Array.isArray(data.recibos) ? data.recibos : [];
-      if (serverRecibos.length > 0 || serverBoletas.length > 0) {
-        state.recibos = serverRecibos.map(normalizeReciboDates);
+      const hasServerContent = state.liquidaciones.some(
+        (t) => t.recibos.length > 0 || t.empresa.trim() !== ""
+      );
+      if (hasServerContent) {
         saveLocalMirror(buildDraftPayload());
         setSaveStatus("Progreso guardado", "saved");
         return;
       }
 
-      // Si el servidor no tiene registros, intentar recuperar del espejo local
       const mirror = readLocalMirror();
       if (mirror) {
-        if (mirror.empresa) elEmpresa.value = mirror.empresa;
-        if (mirror.periodo) elPeriodo.value = mirror.periodo;
-        if (mirror.porcentaje_comision !== undefined) {
-          elPorcentaje.value = mirror.porcentaje_comision;
-        }
-        state.recibos = mirror.recibos.map(normalizeReciboDates);
-        state.boletas_deposito = mirror.boletas_deposito.map(normalizeBoleta);
+        applyDraftData(mirror);
         await saveDraftToServer();
         return;
       }
 
-      if (serverRecibos.length === 0 && serverBoletas.length === 0 && !elPeriodo.value.trim()) {
-        elPeriodo.value = getCurrentWeekPeriod();
+      const tab = getActiveTab();
+      if (!tab.periodo.trim()) {
+        tab.periodo = getCurrentWeekPeriod();
       }
 
       if (data.ultima_actualizacion) {
@@ -586,73 +650,139 @@
         setSaveStatus("Sin cambios");
       }
     } catch (_) {
-      // Respaldo si el servidor no responde
       const mirror = readLocalMirror();
       if (mirror) {
-        if (mirror.empresa) elEmpresa.value = mirror.empresa;
-        if (mirror.periodo) elPeriodo.value = mirror.periodo;
-        if (mirror.porcentaje_comision !== undefined) {
-          elPorcentaje.value = mirror.porcentaje_comision;
-        }
-        state.recibos = mirror.recibos.map(normalizeReciboDates);
-        state.boletas_deposito = mirror.boletas_deposito.map(normalizeBoleta);
+        applyDraftData(mirror);
+      } else {
+        state.liquidaciones = [createEmptyTab("liq-1", true)];
+        state.activeTabId = "liq-1";
       }
       setSaveStatus("Sin conexion al disco", "error");
     }
   }
 
-  function normalizeDestino(dest) {
-    const val = String(dest || "").trim().toUpperCase();
-    if (val === "DM") return "DG";
-    if (val === "DJM") return "DJG";
-    return val;
+  // --- Pestanas dinamicas de liquidaciones ---
+  function getTabLabel(tab, index) {
+    const emp = tab.empresa.trim();
+    const per = tab.periodo.trim();
+    if (emp && per) return `${emp} - ${per}`;
+    if (emp) return emp;
+    if (per) return `Liquidacion ${index + 1} (${per})`;
+    return `Liquidacion ${index + 1}`;
   }
 
-  function normalizeBanco(raw, allowEmpty = false) {
-    const val = String(raw || "").trim().toLowerCase();
-    if (!val) return allowEmpty ? "" : "Banrural";
-    if (val === "bi" || val === "banco bi" || val === "banco industrial") return "BI";
-    if (val === "banrural" || val === "banco banrural" || val === "banrural s.a" || val === "banrural s.a.") return "Banrural";
-    if (val === "gyt" || val === "g&t" || val === "banco gyt" || val === "g&t continental") return "GYT";
-    return "Banrural";
+  function renderTabs() {
+    elTabsList.innerHTML = "";
+    state.liquidaciones.forEach((tab, idx) => {
+      const btn = document.createElement("div");
+      btn.className = "tab-btn" + (tab.id === state.activeTabId ? " active" : "");
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", tab.id === state.activeTabId ? "true" : "false");
+
+      const labelText = getTabLabel(tab, idx);
+      btn.title = labelText;
+
+      const labelSpan = document.createElement("span");
+      labelSpan.className = "tab-label";
+      labelSpan.textContent = labelText;
+      btn.appendChild(labelSpan);
+
+      const countSpan = document.createElement("span");
+      countSpan.className = "tab-count";
+      countSpan.textContent = String(tab.recibos.length);
+      btn.appendChild(countSpan);
+
+      if (state.liquidaciones.length > 1) {
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "tab-close";
+        closeBtn.textContent = "x";
+        closeBtn.title = "Cerrar esta liquidacion";
+        closeBtn.setAttribute("aria-label", "Cerrar esta liquidacion");
+        closeBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          await closeTab(tab.id);
+        });
+        btn.appendChild(closeBtn);
+      }
+
+      btn.addEventListener("click", () => {
+        if (tab.id !== state.activeTabId) {
+          switchToTab(tab.id);
+        }
+      });
+
+      elTabsList.appendChild(btn);
+    });
   }
 
-  function normalizeReciboDates(r) {
-    return {
-      correlativo: r.correlativo,
-      fecha_cobro: isoToDMY(r.fecha_cobro),
-      cliente: r.cliente || "",
-      documentos: r.documentos || "",
-      pagos: Array.isArray(r.pagos)
-        ? r.pagos.map((p) => {
-            const fp = p.forma_pago || "Efectivo";
-            return {
-              monto: Number(String(p.monto || 0).replace(/,/g, "")) || 0,
-              forma_pago: fp,
-              banco: fp === "Efectivo" ? "" : normalizeBanco(p.banco),
-              destino: normalizeDestino(p.destino),
-              numero_documento: p.numero_documento || "",
-              fecha_deposito: isoToDMY(p.fecha_deposito),
-            };
-          })
-        : [],
-    };
+  function syncTopInputsFromActiveTab() {
+    const tab = getActiveTab();
+    elEmpresa.value = tab.empresa;
+    elPeriodo.value = tab.periodo;
+    elPorcentaje.value = tab.porcentaje_comision;
+    elSearchInput.value = tab.filterText || "";
   }
 
-  function normalizeBoleta(b) {
-    return {
-      cantidad_boletas: 1,
-      monto: Number(String(b.monto || 0).replace(/,/g, "")) || 0,
-      banco_cuenta: normalizeBanco(b.banco_cuenta),
-      correlativo: String(b.correlativo || "").trim(),
-      destino: normalizeDestino(b.destino),
-      fecha_deposito: isoToDMY(b.fecha_deposito),
-    };
+  function switchToTab(tabId) {
+    state.activeTabId = tabId;
+    closeCalendar();
+    showError(elGenerateError, "");
+    showSuccess("");
+    syncTopInputsFromActiveTab();
+    renderTabs();
+    renderTable();
+    resetForm();
+    restoreResultStrip();
+    scheduleDraftSave();
+  }
+
+  async function addNewTab() {
+    const newTab = createEmptyTab(null, true);
+    state.liquidaciones.push(newTab);
+    state.activeTabId = newTab.id;
+    closeCalendar();
+    showError(elGenerateError, "");
+    showSuccess("");
+    syncTopInputsFromActiveTab();
+    renderTabs();
+    renderTable();
+    resetForm();
+    restoreResultStrip();
+    elEmpresa.focus();
+    await saveDraftToServer();
+  }
+
+  async function closeTab(tabId) {
+    if (state.liquidaciones.length <= 1) return;
+    const idx = state.liquidaciones.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    const target = state.liquidaciones[idx];
+    if (
+      target.recibos.length > 0 &&
+      !confirm(`Se cerrara y borrara esta liquidacion (${target.recibos.length} recibo(s)). Deseas continuar?`)
+    ) {
+      return;
+    }
+    state.liquidaciones.splice(idx, 1);
+    if (state.activeTabId === tabId) {
+      const next = state.liquidaciones[Math.max(0, idx - 1)];
+      state.activeTabId = next.id;
+    }
+    showError(elGenerateError, "");
+    showSuccess("");
+    syncTopInputsFromActiveTab();
+    renderTabs();
+    renderTable();
+    resetForm();
+    restoreResultStrip();
+    await saveDraftToServer();
   }
 
   function suggestNextCorrelativo() {
-    if (state.recibos.length === 0) return "";
-    const last = state.recibos[state.recibos.length - 1];
+    const tab = getActiveTab();
+    if (tab.recibos.length === 0) return "";
+    const last = tab.recibos[tab.recibos.length - 1];
     return String((Number(last.correlativo) || 0) + 1);
   }
 
@@ -806,7 +936,8 @@
   }
 
   function resetForm() {
-    state.editingIndex = -1;
+    const tab = getActiveTab();
+    tab.editingIndex = -1;
     elFormTitle.textContent = "Nuevo recibo";
     elEditBadge.classList.add("hidden");
     elBtnSubmit.textContent = "Agregar recibo";
@@ -837,10 +968,8 @@
       throw new Error("Ingrese el nombre del cliente.");
     }
 
+    // Documentos cancelados es opcional (si queda vacio se mostrara "-")
     const documentos = elDocumentos.value.trim();
-    if (!documentos) {
-      throw new Error("Ingrese los documentos cancelados.");
-    }
 
     const pagoCards = elPagosContainer.querySelectorAll(".pago-card");
     const pagos = [];
@@ -890,446 +1019,15 @@
     return { correlativo, fecha_cobro, cliente, documentos, pagos };
   }
 
-  // --- Pestanas y cuadre de boletas de deposito ---
-  function round2(n) {
-    return Math.round((Number(n) || 0) * 100) / 100;
-  }
-
-  function switchTab(tabName) {
-    state.activeTab = tabName === "boletas" ? "boletas" : "recibos";
-    const showBoletas = state.activeTab === "boletas";
-    elViewRecibos.classList.toggle("hidden", showBoletas);
-    elViewBoletas.classList.toggle("hidden", !showBoletas);
-    elTabButtons.forEach((btn) => {
-      const isActive = btn.dataset.tab === state.activeTab;
-      btn.classList.toggle("active", isActive);
-      btn.setAttribute("aria-selected", isActive ? "true" : "false");
-    });
-    closeCalendar();
-    if (showBoletas) {
-      updateCuadreUI();
-    }
-  }
-
-  function computeLiveCuadre() {
-    let totalMontos = 0;
-    let totalEfectivo = 0;
-    state.recibos.forEach((r) => {
-      r.pagos.forEach((p) => {
-        const m = Number(p.monto) || 0;
-        totalMontos += m;
-        if (p.forma_pago === "Efectivo") totalEfectivo += m;
-      });
-    });
-    totalMontos = round2(totalMontos);
-    totalEfectivo = round2(totalEfectivo);
-
-    const pctRaw = parseFloat(elPorcentaje.value);
-    const pct = Number.isFinite(pctRaw) && pctRaw >= 0 && pctRaw <= 100 ? pctRaw : 7;
-    const comision = round2(totalMontos * (pct / 100));
-    const meta = totalEfectivo >= comision ? round2(totalEfectivo - comision) : 0;
-
-    let depositado = 0;
-    const totalBoletasCount = state.boletas_deposito.length;
-    state.boletas_deposito.forEach((b) => {
-      depositado += Number(b.monto) || 0;
-    });
-    depositado = round2(depositado);
-    const diff = round2(meta - depositado);
-
-    let estado = "cuadrado";
-    if (Math.abs(diff) < 0.005) {
-      estado = "cuadrado";
-    } else if (diff > 0) {
-      estado = "faltante";
-    } else {
-      estado = "excedente";
-    }
-
-    return {
-      totalMontos,
-      totalEfectivo,
-      pct,
-      comision,
-      meta,
-      depositado,
-      totalBoletasCount,
-      diff: Math.abs(diff) < 0.005 ? 0 : diff,
-      estado,
-    };
-  }
-
-  function updateCuadreUI() {
-    const c = computeLiveCuadre();
-    elTabRecibosCount.textContent = String(state.recibos.length);
-    elTabBoletasCount.textContent = String(c.totalBoletasCount);
-
-    elCEfectivo.textContent = formatQ(c.totalEfectivo);
-    elCComisionLabel.textContent = `Comision (${c.pct}%)`;
-    elCComision.textContent = formatQ(c.comision);
-    elCMeta.textContent = formatQ(c.meta);
-    elCDepositado.textContent = formatQ(c.depositado);
-
-    elCDiffBox.classList.remove("cuadrado", "faltante", "excedente");
-    elCuadreStatusBadge.classList.remove("cuadrado", "faltante", "excedente");
-    elTabCuadrePill.classList.remove("cuadrado", "faltante", "excedente");
-
-    if (state.recibos.length === 0 && state.boletas_deposito.length === 0) {
-      elCDiffLabel.textContent = "Cuadre / Diferencia";
-      elCDiff.textContent = formatQ(0);
-      elCuadreStatusBadge.textContent = "Sin recibos";
-      elTabCuadrePill.classList.add("hidden");
-    } else {
-      elCDiffBox.classList.add(c.estado);
-      elCuadreStatusBadge.classList.add(c.estado);
-      elTabCuadrePill.classList.add(c.estado);
-      elTabCuadrePill.classList.remove("hidden");
-
-      if (c.estado === "cuadrado") {
-        elCDiffLabel.textContent = "Cuadrado";
-        elCDiff.textContent = formatQ(0);
-        elCuadreStatusBadge.textContent = "Cuadrado";
-        elTabCuadrePill.textContent = "Cuadrado";
-      } else if (c.estado === "faltante") {
-        elCDiffLabel.textContent = "Falta depositar";
-        elCDiff.textContent = formatQ(c.diff);
-        elCuadreStatusBadge.textContent = `Falta ${formatQ(c.diff)}`;
-        elTabCuadrePill.textContent = "Pendiente";
-      } else {
-        elCDiffLabel.textContent = "Excedente";
-        elCDiff.textContent = formatQ(c.diff);
-        elCuadreStatusBadge.textContent = `Excedente ${formatQ(Math.abs(c.diff))}`;
-        elTabCuadrePill.textContent = "Excedente";
-      }
-    }
-
-    if (c.diff > 0 && state.editingBoletaIndex === -1) {
-      elBtnFillSaldo.textContent = `Completar saldo pendiente (${formatQ(c.diff)})`;
-      elBtnFillSaldo.classList.remove("hidden");
-    } else {
-      elBtnFillSaldo.classList.add("hidden");
-    }
-
-    elBoletasCountBadge.textContent =
-      c.totalBoletasCount === 1 ? "1 boleta" : `${c.totalBoletasCount} boletas`;
-    elBoletasSubtotalPreview.textContent =
-      `Depositado: ${formatQ(c.depositado)} | ${c.totalBoletasCount} ${c.totalBoletasCount === 1 ? "boleta" : "boletas"}`;
-    elBtnGenerarB.disabled = state.recibos.length === 0;
-  }
-
-  function renderBoletasTable() {
-    elBoletasTbody.innerHTML = "";
-    const c = computeLiveCuadre();
-
-    if (state.boletas_deposito.length === 0) {
-      elBoletasTbody.innerHTML =
-        '<tr class="empty-row"><td colspan="8">No hay boletas de deposito registradas. Agregue la primera en el panel izquierdo.</td></tr>';
-      updateCuadreUI();
-      return;
-    }
-
-    let acumulado = 0;
-    state.boletas_deposito.forEach((b, idx) => {
-      acumulado = round2(acumulado + (Number(b.monto) || 0));
-      const saldoRestante = round2(c.meta - acumulado);
-      const tr = document.createElement("tr");
-      if (idx % 2 === 1) tr.className = "recibo-alt";
-      tr.innerHTML = `
-        <td class="col-center">${idx + 1}</td>
-        <td class="col-center">${escapeHtml(isoToDMY(b.fecha_deposito))}</td>
-        <td>${escapeHtml(b.banco_cuenta)}</td>
-        <td>${escapeHtml(b.correlativo)}</td>
-        <td class="col-center">${escapeHtml(b.destino || "-")}</td>
-        <td class="col-right">${escapeHtml(formatQ(b.monto))}</td>
-        <td class="col-right">${escapeHtml(formatQ(Math.abs(saldoRestante) < 0.005 ? 0 : saldoRestante))}</td>
-        <td class="col-center">
-          <div class="row-actions">
-            <button type="button" class="link-btn" data-baction="edit" data-idx="${idx}">Editar</button>
-            <button type="button" class="link-btn link-btn-danger" data-baction="delete" data-idx="${idx}">Quitar</button>
-          </div>
-        </td>
-      `;
-      elBoletasTbody.appendChild(tr);
-    });
-
-    updateCuadreUI();
-  }
-
-  function updateBatchSummary() {
-    const rows = elBBatchList.querySelectorAll(".batch-row");
-    let total = 0;
-    let validCount = 0;
-    rows.forEach((row) => {
-      const m = parseAmount(row.querySelector(".batch-monto").value);
-      if (!Number.isNaN(m) && m > 0) {
-        total += m;
-        validCount++;
-      }
-    });
-    total = round2(total);
-    const c = computeLiveCuadre();
-    const saldoProy = round2(c.diff - total);
-    const saldoAbs = Math.abs(saldoProy) < 0.005 ? 0 : saldoProy;
-    let saldoText = "";
-    if (c.meta > 0 || state.recibos.length > 0) {
-      if (saldoAbs === 0) {
-        saldoText = " | Quedaria cuadrado";
-      } else if (saldoAbs > 0) {
-        saldoText = ` | Faltarian ${formatQ(saldoAbs)}`;
-      } else {
-        saldoText = ` | Excedente ${formatQ(Math.abs(saldoAbs))}`;
-      }
-    }
-    elBBatchSummary.textContent =
-      `${rows.length} ${rows.length === 1 ? "boleta" : "boletas"} (${validCount} con monto) | Lote: ${formatQ(total)}${saldoText}`;
-
-    const skipBtns = elBBatchList.querySelectorAll(".batch-skip");
-    skipBtns.forEach((b) => {
-      b.disabled = rows.length <= 1;
-    });
-
-    if (state.boletaMode === "batch" && state.editingBoletaIndex === -1) {
-      elBtnSubmitBoleta.textContent =
-        rows.length === 1 ? "Agregar 1 boleta" : `Agregar ${rows.length} boletas`;
-    }
-  }
-
-  function renumberBatchRows() {
-    elBBatchList.querySelectorAll(".batch-row").forEach((row, idx) => {
-      const idxEl = row.querySelector(".batch-idx");
-      if (idxEl) idxEl.textContent = String(idx + 1);
-    });
-  }
-
-  function createBatchRow(correlativo, montoStr, indexNum) {
-    const row = document.createElement("div");
-    row.className = "batch-row";
-    row.innerHTML = `
-      <span class="batch-idx">${indexNum}</span>
-      <input type="text" class="batch-corr" placeholder="Correlativo" value="${escapeHtml(correlativo)}" autocomplete="off">
-      <input type="text" inputmode="decimal" class="batch-monto" placeholder="0.00" value="${escapeHtml(montoStr)}">
-      <button type="button" class="batch-skip" title="Omitir esta boleta" aria-label="Omitir esta boleta">x</button>
-    `;
-    const inpMonto = row.querySelector(".batch-monto");
-    attachAmountMask(inpMonto);
-    inpMonto.addEventListener("input", updateBatchSummary);
-    inpMonto.addEventListener("blur", updateBatchSummary);
-
-    row.querySelector(".batch-skip").addEventListener("click", () => {
-      if (elBBatchList.querySelectorAll(".batch-row").length <= 1) return;
-      row.remove();
-      renumberBatchRows();
-      updateBatchSummary();
-    });
-    return row;
-  }
-
-  function rebuildBatchRows(preserveEdited = true) {
-    const prevAmounts = [];
-    if (preserveEdited) {
-      elBBatchList.querySelectorAll(".batch-row").forEach((row) => {
-        prevAmounts.push(row.querySelector(".batch-monto").value);
-      });
-    }
-
-    const startRaw = elBBatchStart.value.trim();
-    const countRaw = parseInt(elBBatchCount.value, 10);
-    const count = Number.isInteger(countRaw) ? Math.min(50, Math.max(2, countRaw)) : 5;
-    const baseStr = elBBatchBase.value.trim()
-      ? formatWithCommas(elBBatchBase.value, true)
-      : "";
-
-    elBBatchList.innerHTML = "";
-    for (let i = 0; i < count; i++) {
-      const corr = startRaw ? incrementCorrelative(startRaw, i) : "";
-      const montoVal =
-        preserveEdited && prevAmounts[i] !== undefined && prevAmounts[i] !== ""
-          ? prevAmounts[i]
-          : baseStr;
-      elBBatchList.appendChild(createBatchRow(corr, montoVal, i + 1));
-    }
-    updateBatchSummary();
-  }
-
-  function setBoletaMode(mode) {
-    state.boletaMode = mode === "batch" ? "batch" : "single";
-    const isBatch = state.boletaMode === "batch";
-    elBoletaSingleBlock.classList.toggle("hidden", isBatch);
-    elBoletaBatchBlock.classList.toggle("hidden", !isBatch);
-    elBoletaModeBtns.forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.bmode === state.boletaMode);
-    });
-    showError(elBoletaFormError, "");
-
-    if (isBatch) {
-      elBoletaFormTitle.textContent = "Lote de boletas consecutivas";
-      if (!elBBatchStart.value.trim()) {
-        if (elBCorrelativo.value.trim()) {
-          elBBatchStart.value = elBCorrelativo.value.trim();
-        } else if (state.boletas_deposito.length > 0) {
-          const last = state.boletas_deposito[state.boletas_deposito.length - 1];
-          elBBatchStart.value = incrementCorrelative(last.correlativo, 1);
-        }
-      }
-      if (elBBatchList.children.length === 0) {
-        rebuildBatchRows(false);
-      } else {
-        updateBatchSummary();
-      }
-    } else if (state.editingBoletaIndex === -1) {
-      elBoletaFormTitle.textContent = "Nueva boleta de deposito";
-      elBtnSubmitBoleta.textContent = "Agregar boleta";
-    }
-  }
-
-  function resetBoletaForm(keepDefaults = false) {
-    state.editingBoletaIndex = -1;
-    elBoletaEditBadge.classList.add("hidden");
-    elBtnCancelBoletaEdit.classList.add("hidden");
-    elBoletaModeSwitch.classList.remove("hidden");
-
-    const prevBanco = elBBanco.value;
-    const prevDestino = elBDestino.value;
-    const prevCorr = elBCorrelativo.value.trim();
-
-    elBMonto.value = "";
-    elBCorrelativo.value =
-      keepDefaults && prevCorr ? incrementCorrelative(prevCorr, 1) : "";
-    if (!keepDefaults) {
-      elBBanco.value = "Banrural";
-      elBDestino.value = "KM";
-      elBBatchStart.value = "";
-      elBBatchBase.value = "";
-      elBBatchCount.value = "5";
-      elBBatchList.innerHTML = "";
-    } else {
-      elBBanco.value = prevBanco;
-      elBDestino.value = prevDestino;
-    }
-
-    if (!elBFecha.value.trim()) elBFecha.value = todayDMY();
-    showError(elBoletaFormError, "");
-
-    if (state.boletaMode === "batch") {
-      if (keepDefaults) {
-        elBBatchStart.value =
-          state.boletas_deposito.length > 0
-            ? incrementCorrelative(
-                state.boletas_deposito[state.boletas_deposito.length - 1].correlativo,
-                1
-              )
-            : "";
-        elBBatchBase.value = "";
-        rebuildBatchRows(false);
-      } else {
-        rebuildBatchRows(false);
-      }
-    } else {
-      elBoletaFormTitle.textContent = "Nueva boleta de deposito";
-      elBtnSubmitBoleta.textContent = "Agregar boleta";
-    }
-    updateCuadreUI();
-  }
-
-  function collectFormBoleta() {
-    const monto = parseAmount(elBMonto.value);
-    if (Number.isNaN(monto) || monto <= 0) {
-      throw new Error("Ingrese un monto de deposito mayor a 0.");
-    }
-
-    const banco_cuenta = elBBanco.value.trim();
-    if (!banco_cuenta) {
-      throw new Error("Ingrese el banco o numero de cuenta.");
-    }
-
-    const correlativo = elBCorrelativo.value.trim();
-    if (!correlativo) {
-      throw new Error("Ingrese el correlativo o numero de boleta(s).");
-    }
-
-    const destino = elBDestino.value;
-    const fecha_deposito = elBFecha.value.trim();
-    if (!isValidDMY(fecha_deposito)) {
-      throw new Error("Ingrese una fecha de deposito valida (DD/MM/AAAA).");
-    }
-
-    return {
-      cantidad_boletas: 1,
-      monto: round2(monto),
-      banco_cuenta,
-      correlativo,
-      destino,
-      fecha_deposito,
-    };
-  }
-
-  function collectFormBatchBoletas() {
-    const banco_cuenta = elBBanco.value.trim();
-    if (!banco_cuenta) {
-      throw new Error("Ingrese el banco o numero de cuenta.");
-    }
-    const destino = elBDestino.value;
-    const fecha_deposito = elBFecha.value.trim();
-    if (!isValidDMY(fecha_deposito)) {
-      throw new Error("Ingrese una fecha de deposito valida (DD/MM/AAAA).");
-    }
-
-    const rows = elBBatchList.querySelectorAll(".batch-row");
-    if (rows.length === 0) {
-      throw new Error("No hay filas en la vista previa del lote.");
-    }
-
-    const result = [];
-    rows.forEach((row, idx) => {
-      const correlativo = row.querySelector(".batch-corr").value.trim();
-      if (!correlativo) {
-        throw new Error(`Fila #${idx + 1} del lote: ingrese el correlativo.`);
-      }
-      const monto = parseAmount(row.querySelector(".batch-monto").value);
-      if (Number.isNaN(monto) || monto <= 0) {
-        throw new Error(`Fila #${idx + 1} del lote: ingrese un monto mayor a 0.`);
-      }
-      result.push({
-        cantidad_boletas: 1,
-        monto: round2(monto),
-        banco_cuenta,
-        correlativo,
-        destino,
-        fecha_deposito,
-      });
-    });
-    return result;
-  }
-
-  function startEditBoleta(idx) {
-    const b = state.boletas_deposito[idx];
-    if (!b) return;
-    state.editingBoletaIndex = idx;
-    setBoletaMode("single");
-    elBoletaModeSwitch.classList.add("hidden");
-    elBoletaFormTitle.textContent = `Editando boleta #${idx + 1}`;
-    elBoletaEditBadge.classList.remove("hidden");
-    elBtnSubmitBoleta.textContent = "Guardar cambios";
-    elBtnCancelBoletaEdit.classList.remove("hidden");
-
-    elBMonto.value = formatWithCommas(String(b.monto || ""), true);
-    elBBanco.value = normalizeBanco(b.banco_cuenta);
-    elBCorrelativo.value = b.correlativo || "";
-    elBDestino.value = b.destino || "";
-    elBFecha.value = isoToDMY(b.fecha_deposito) || todayDMY();
-    showError(elBoletaFormError, "");
-    updateCuadreUI();
-    elBMonto.focus();
-  }
-
   // --- Renderizado de tabla con filtro ---
   function renderTable() {
+    const tab = getActiveTab();
     elTbody.innerHTML = "";
-    const totalRecibos = state.recibos.length;
+    const totalRecibos = tab.recibos.length;
     let totalPagos = 0;
     let totalCapturado = 0;
 
-    state.recibos.forEach((r) => {
+    tab.recibos.forEach((r) => {
       r.pagos.forEach((p) => {
         totalPagos++;
         totalCapturado += Number(p.monto) || 0;
@@ -1342,7 +1040,7 @@
         : `${totalRecibos} recibos / ${totalPagos} pagos`;
     elSubtotalPreview.textContent = `Total capturado: ${formatQ(totalCapturado)}`;
     elBtnGenerar.disabled = totalRecibos === 0;
-    updateCuadreUI();
+    elBtnMasterMain.disabled = totalRecibos === 0;
 
     if (totalRecibos === 0) {
       elTbody.innerHTML =
@@ -1350,9 +1048,9 @@
       return;
     }
 
-    const q = state.filterText.trim().toLowerCase();
+    const q = (tab.filterText || "").trim().toLowerCase();
     const visible = [];
-    state.recibos.forEach((recibo, rIdx) => {
+    tab.recibos.forEach((recibo, rIdx) => {
       if (!q) {
         visible.push({ recibo, rIdx });
         return;
@@ -1360,7 +1058,7 @@
       const match =
         String(recibo.correlativo).includes(q) ||
         recibo.cliente.toLowerCase().includes(q) ||
-        recibo.documentos.toLowerCase().includes(q) ||
+        (recibo.documentos || "").toLowerCase().includes(q) ||
         recibo.pagos.some(
           (p) =>
             p.forma_pago.toLowerCase().includes(q) ||
@@ -1379,6 +1077,8 @@
     visible.forEach(({ recibo, rIdx }, visIdx) => {
       const rowSpan = recibo.pagos.length;
       const altClass = visIdx % 2 === 1 ? "recibo-alt" : "";
+      const docVal = recibo.documentos && recibo.documentos.trim() ? recibo.documentos.trim() : "-";
+      const docCls = isAnticipo(docVal) ? ' class="cell-anticipo"' : (docVal === "-" ? ' class="col-center"' : "");
 
       recibo.pagos.forEach((pago, pIdx) => {
         const tr = document.createElement("tr");
@@ -1390,7 +1090,7 @@
             <td class="col-center" rowspan="${rowSpan}">${escapeHtml(recibo.correlativo)}</td>
             <td class="col-center" rowspan="${rowSpan}">${escapeHtml(isoToDMY(recibo.fecha_cobro))}</td>
             <td rowspan="${rowSpan}">${escapeHtml(recibo.cliente)}</td>
-            <td rowspan="${rowSpan}">${escapeHtml(recibo.documentos)}</td>
+            <td${docCls} rowspan="${rowSpan}">${escapeHtml(docVal)}</td>
           `;
         }
 
@@ -1421,9 +1121,10 @@
   }
 
   function startEdit(idx) {
-    const r = state.recibos[idx];
+    const tab = getActiveTab();
+    const r = tab.recibos[idx];
     if (!r) return;
-    state.editingIndex = idx;
+    tab.editingIndex = idx;
     elFormTitle.textContent = `Editando recibo #${r.correlativo}`;
     elEditBadge.classList.remove("hidden");
     elBtnSubmit.textContent = "Guardar cambios";
@@ -1432,7 +1133,7 @@
     elCorrelativo.value = r.correlativo;
     elFechaCobro.value = isoToDMY(r.fecha_cobro);
     elCliente.value = r.cliente;
-    elDocumentos.value = r.documentos;
+    elDocumentos.value = r.documentos || "";
 
     elPagosContainer.innerHTML = "";
     r.pagos.forEach((p) => createPagoCard(p));
@@ -1440,7 +1141,22 @@
     elCorrelativo.focus();
   }
 
-  function renderResult(data) {
+  function restoreResultStrip() {
+    const tab = getActiveTab();
+    if (!tab.lastResult) {
+      elResultStrip.classList.add("hidden");
+      return;
+    }
+    renderResult(tab.lastResult, false);
+  }
+
+  function renderResult(data, saveToTab = true) {
+    const tab = getActiveTab();
+    if (saveToTab) {
+      tab.lastResult = data;
+      tab.lastGenerated = data.archivos;
+    }
+
     const r = data.resumen;
     document.getElementById("kpi-total").textContent = formatQ(r.total_montos);
     document.getElementById("kpi-comision-label").textContent =
@@ -1453,16 +1169,14 @@
     const noteDep = document.getElementById("kpi-depositar-note");
 
     if (r.efectivo_cubre_comision) {
-      lblDep.textContent = "Total a depositar";
+      lblDep.textContent = "Total Efectivo";
       valDep.textContent = formatQ(r.total_a_depositar);
-      noteDep.textContent = `Efectivo menos comision descontada. Archivo: ${data.archivos.excel.nombre.replace(/\.xlsx$/i, "")}`;
+      noteDep.textContent = `Archivo listo: ${data.archivos.excel.nombre.replace(/\.xlsx$/i, "")}`;
     } else {
-      lblDep.textContent = "Total a depositar";
+      lblDep.textContent = "Total Efectivo";
       valDep.textContent = formatQ(0);
       noteDep.textContent = `Comision pendiente a favor del vendedor: ${formatQ(r.saldo_comision_pendiente)}.`;
     }
-
-    state.lastGenerated = data.archivos;
 
     const linkExcel = document.getElementById("link-excel");
     const linkPdf = document.getElementById("link-pdf");
@@ -1471,37 +1185,58 @@
     linkPdf.href = data.archivos.pdf.url;
     linkPdf.setAttribute("download", data.archivos.pdf.nombre);
 
-    const linkExcelB = document.getElementById("link-excel-b");
-    const linkPdfB = document.getElementById("link-pdf-b");
-    linkExcelB.href = data.archivos.excel.url;
-    linkExcelB.setAttribute("download", data.archivos.excel.nombre);
-    linkPdfB.href = data.archivos.pdf.url;
-    linkPdfB.setAttribute("download", data.archivos.pdf.nombre);
-
-    const noteB = document.getElementById("result-note-b");
-    const baseLabel = data.archivos.excel.nombre.replace(/\.xlsx$/i, "");
-    if (r.total_boletas_count > 0) {
-      const labelEstado =
-        r.estado_cuadre === "cuadrado"
-          ? "Cuadrado"
-          : r.estado_cuadre === "faltante"
-            ? `Falta depositar ${formatQ(r.diferencia_cuadre)}`
-            : `Excedente ${formatQ(Math.abs(r.diferencia_cuadre))}`;
-      noteB.textContent = `${baseLabel} | ${r.total_boletas_count} boleta(s) | ${labelEstado}.`;
-    } else {
-      noteB.textContent = `Archivo listo: ${baseLabel}`;
-    }
-
     elResultStrip.classList.remove("hidden");
-    elResultStripB.classList.remove("hidden");
   }
 
   async function saveGeneratedFile(kind) {
-    const fileInfo = state.lastGenerated && state.lastGenerated[kind];
+    const tab = getActiveTab();
+    const fileInfo = tab.lastGenerated && tab.lastGenerated[kind];
     if (!fileInfo) return;
 
     const noteDep = document.getElementById("kpi-depositar-note");
-    const noteB = document.getElementById("result-note-b");
+    const linkEl = document.getElementById(kind === "excel" ? "link-excel" : "link-pdf");
+    const prevText = linkEl.textContent;
+    showError(elGenerateError, "");
+    showSuccess("");
+    linkEl.style.pointerEvents = "none";
+    linkEl.textContent = "Guardando...";
+
+    let useFallback = false;
+    try {
+      const res = await fetch("/api/guardar-archivo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          archivo: fileInfo.nombre,
+          tipo: kind,
+        }),
+      });
+      if (res.status === 501) {
+        useFallback = true;
+      } else {
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "No se pudo guardar el archivo.");
+        }
+        if (data.cancelado) {
+          return;
+        }
+        const msg = data.abierto
+          ? `Archivo guardado y abierto: ${data.nombre}`
+          : `Archivo guardado: ${data.nombre}${data.aviso_abrir ? ` (${data.aviso_abrir})` : ""}`;
+        noteDep.textContent = msg;
+        showSuccess(msg);
+        return;
+      }
+    } catch (err) {
+      showError(elGenerateError, err.message || "No se pudo guardar el archivo.");
+      return;
+    } finally {
+      linkEl.style.pointerEvents = "";
+      linkEl.textContent = prevText;
+    }
+
+    if (!useFallback) return;
 
     if (typeof window.showSaveFilePicker === "function") {
       try {
@@ -1537,18 +1272,16 @@
 
         const msg = `Archivo guardado: ${handle.name}`;
         noteDep.textContent = msg;
-        noteB.textContent = msg;
+        showSuccess(msg);
       } catch (err) {
         if (err && err.name === "AbortError") {
           return;
         }
         showError(elGenerateError, err.message || "No se pudo guardar el archivo.");
-        showError(elGenerateErrorB, err.message || "No se pudo guardar el archivo.");
       }
       return;
     }
 
-    // Respaldo para navegadores sin File System Access API (ej. Firefox)
     const a = document.createElement("a");
     a.href = fileInfo.url;
     a.download = fileInfo.nombre;
@@ -1557,35 +1290,190 @@
     a.remove();
   }
 
-  async function runGenerate() {
+  // --- Archivo maestro de Excel (.xlsx) ---
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function base64ToUint8Array(b64) {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  async function processMasterFile(arrayBuffer, fileName, fileHandle) {
+    const noteDep = document.getElementById("kpi-depositar-note");
+    const prevMain = elBtnMasterMain.textContent;
+    elBtnMasterMain.disabled = true;
+    elBtnMasterMain.textContent = "Agregando...";
     showError(elGenerateError, "");
-    showError(elGenerateErrorB, "");
+    showSuccess("");
+
+    try {
+      const res = await fetch("/api/agregar-maestro", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          nombre_archivo: fileName,
+          archivo_base64: arrayBufferToBase64(arrayBuffer),
+          liquidacion: buildActiveLiquidacionPayload(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "No se pudo actualizar el archivo maestro.");
+      }
+
+      const updatedBytes = base64ToUint8Array(data.archivo_base64);
+      const blob = new Blob([updatedBytes], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+
+      if (fileHandle && typeof fileHandle.createWritable === "function") {
+        const writable = await fileHandle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = data.nombre_archivo || fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      }
+
+      const msg = `Hoja "${data.hoja}" agregada en ${fileName}`;
+      if (getActiveTab().lastResult) {
+        noteDep.textContent = msg;
+      }
+      showSuccess(msg);
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        return;
+      }
+      showError(elGenerateError, err.message || "Error al actualizar el archivo maestro.");
+    } finally {
+      elBtnMasterMain.disabled = getActiveTab().recibos.length === 0;
+      elBtnMasterMain.textContent = prevMain;
+    }
+  }
+
+  async function appendToMasterWorkbook() {
+    const tab = getActiveTab();
+    if (tab.recibos.length === 0) {
+      showError(elGenerateError, "Debe ingresar al menos un recibo antes de agregar al archivo maestro.");
+      return;
+    }
+
+    const noteDep = document.getElementById("kpi-depositar-note");
+    const prevMain = elBtnMasterMain.textContent;
+    elBtnMasterMain.disabled = true;
+    elBtnMasterMain.textContent = "Agregando...";
+    showError(elGenerateError, "");
+    showSuccess("");
+
+    let useFallback = false;
+    try {
+      const res = await fetch("/api/agregar-maestro-nativo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          liquidacion: buildActiveLiquidacionPayload(),
+        }),
+      });
+      if (res.status === 501) {
+        useFallback = true;
+      } else {
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "No se pudo actualizar el archivo maestro.");
+        }
+        if (data.cancelado) {
+          return;
+        }
+        const msg = data.abierto
+          ? `Hoja "${data.hoja}" agregada y abierta en ${data.nombre_archivo}`
+          : `Hoja "${data.hoja}" agregada en ${data.nombre_archivo}${data.aviso_abrir ? ` (${data.aviso_abrir})` : ""}`;
+        if (getActiveTab().lastResult) {
+          noteDep.textContent = msg;
+        }
+        showSuccess(msg);
+        return;
+      }
+    } catch (err) {
+      showError(elGenerateError, err.message || "Error al actualizar el archivo maestro.");
+      return;
+    } finally {
+      elBtnMasterMain.disabled = getActiveTab().recibos.length === 0;
+      elBtnMasterMain.textContent = prevMain;
+    }
+
+    if (!useFallback) return;
+
+    if (typeof window.showOpenFilePicker === "function") {
+      try {
+        const [handle] = await window.showOpenFilePicker({
+          multiple: false,
+          types: [
+            {
+              description: "Archivo maestro de Excel",
+              accept: {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
+              },
+            },
+          ],
+        });
+        const file = await handle.getFile();
+        const buffer = await file.arrayBuffer();
+        await processMasterFile(buffer, file.name, handle);
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          return;
+        }
+        showError(elGenerateError, err.message || "No se pudo abrir el archivo maestro.");
+      }
+      return;
+    }
+
+    elMasterFileInput.value = "";
+    elMasterFileInput.click();
+  }
+
+  async function runGenerate() {
+    const tab = getActiveTab();
+    showError(elGenerateError, "");
+    showSuccess("");
     elBtnGenerar.disabled = true;
-    elBtnGenerarB.disabled = true;
     const prevText = elBtnGenerar.textContent;
     elBtnGenerar.textContent = "Generando...";
-    elBtnGenerarB.textContent = "Generando...";
 
     try {
       const res = await fetch("/api/generar", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildDraftPayload()),
+        body: JSON.stringify(buildActiveLiquidacionPayload()),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || "No se pudo generar la liquidacion.");
       }
-      renderResult(data);
+      renderResult(data, true);
     } catch (err) {
       showError(elGenerateError, err.message);
-      showError(elGenerateErrorB, err.message);
     } finally {
-      const disabled = state.recibos.length === 0;
-      elBtnGenerar.disabled = disabled;
-      elBtnGenerarB.disabled = disabled;
+      elBtnGenerar.disabled = tab.recibos.length === 0;
       elBtnGenerar.textContent = prevText;
-      elBtnGenerarB.textContent = prevText;
     }
   }
 
@@ -1604,54 +1492,6 @@
 
   // --- Eventos ---
   attachDateMask(elFechaCobro);
-  attachDateMask(elBFecha);
-  attachAmountMask(elBMonto);
-  attachAmountMask(elBBatchBase);
-
-  elBoletaModeBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      if (state.editingBoletaIndex !== -1) return;
-      setBoletaMode(btn.dataset.bmode);
-    });
-  });
-
-  elBBatchStart.addEventListener("input", () => {
-    const startRaw = elBBatchStart.value.trim();
-    const rows = elBBatchList.querySelectorAll(".batch-row");
-    rows.forEach((row, idx) => {
-      row.querySelector(".batch-corr").value = startRaw
-        ? incrementCorrelative(startRaw, idx)
-        : "";
-    });
-  });
-
-  elBBatchCount.addEventListener("input", () => {
-    const v = parseInt(elBBatchCount.value, 10);
-    if (!Number.isInteger(v) || v < 2 || v > 50) return;
-    rebuildBatchRows(true);
-  });
-
-  elBBatchCount.addEventListener("change", () => {
-    const v = parseInt(elBBatchCount.value, 10);
-    const clamped = Number.isInteger(v) ? Math.min(50, Math.max(2, v)) : 5;
-    elBBatchCount.value = String(clamped);
-    rebuildBatchRows(true);
-  });
-
-  elBtnApplyBase.addEventListener("click", () => {
-    const baseStr = elBBatchBase.value.trim()
-      ? formatWithCommas(elBBatchBase.value, true)
-      : "";
-    elBBatchBase.value = baseStr;
-    elBBatchList.querySelectorAll(".batch-monto").forEach((inp) => {
-      inp.value = baseStr;
-    });
-    updateBatchSummary();
-  });
-
-  elTabButtons.forEach((btn) => {
-    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-  });
 
   document.querySelectorAll(".date-btn[data-target]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -1696,17 +1536,20 @@
     if (e.key === "Escape") closeCalendar();
   });
 
+  elBtnNewTab.addEventListener("click", addNewTab);
+
   elForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
+      const tab = getActiveTab();
       const recibo = collectFormRecibo();
-      if (state.editingIndex >= 0) {
-        state.recibos[state.editingIndex] = recibo;
+      if (tab.editingIndex >= 0) {
+        tab.recibos[tab.editingIndex] = recibo;
       } else {
-        state.recibos.push(recibo);
+        tab.recibos.push(recibo);
       }
+      renderTabs();
       renderTable();
-      renderBoletasTable();
       resetForm();
       elCliente.focus();
       await saveDraftToServer();
@@ -1719,120 +1562,82 @@
   elBtnCancelEdit.addEventListener("click", resetForm);
 
   elSearchInput.addEventListener("input", () => {
-    state.filterText = elSearchInput.value;
+    getActiveTab().filterText = elSearchInput.value;
     renderTable();
   });
 
   elTbody.addEventListener("click", async (e) => {
     const btn = e.target.closest("button[data-action]");
     if (!btn) return;
+    const tab = getActiveTab();
     const idx = parseInt(btn.dataset.idx, 10);
     if (btn.dataset.action === "edit") {
       startEdit(idx);
     } else if (btn.dataset.action === "delete") {
-      state.recibos.splice(idx, 1);
-      if (state.editingIndex === idx) resetForm();
+      tab.recibos.splice(idx, 1);
+      if (tab.editingIndex === idx) resetForm();
+      renderTabs();
       renderTable();
-      renderBoletasTable();
-      await saveDraftToServer();
-    }
-  });
-
-  elBoletaForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    try {
-      if (state.boletaMode === "batch" && state.editingBoletaIndex === -1) {
-        const lote = collectFormBatchBoletas();
-        state.boletas_deposito.push(...lote);
-        renderBoletasTable();
-        resetBoletaForm(true);
-        await saveDraftToServer();
-        return;
-      }
-
-      const boleta = collectFormBoleta();
-      const wasEditing = state.editingBoletaIndex >= 0;
-      if (wasEditing) {
-        state.boletas_deposito[state.editingBoletaIndex] = boleta;
-      } else {
-        state.boletas_deposito.push(boleta);
-      }
-      renderBoletasTable();
-      resetBoletaForm(!wasEditing);
-      elBMonto.focus();
-      await saveDraftToServer();
-    } catch (err) {
-      showError(elBoletaFormError, err.message);
-    }
-  });
-
-  elBtnCancelBoletaEdit.addEventListener("click", () => resetBoletaForm(false));
-
-  elBtnFillSaldo.addEventListener("click", () => {
-    const c = computeLiveCuadre();
-    if (c.diff > 0) {
-      elBMonto.value = formatWithCommas(c.diff.toFixed(2), true);
-      elBMonto.focus();
-    }
-  });
-
-  elBoletasTbody.addEventListener("click", async (e) => {
-    const btn = e.target.closest("button[data-baction]");
-    if (!btn) return;
-    const idx = parseInt(btn.dataset.idx, 10);
-    if (btn.dataset.baction === "edit") {
-      startEditBoleta(idx);
-    } else if (btn.dataset.baction === "delete") {
-      state.boletas_deposito.splice(idx, 1);
-      if (state.editingBoletaIndex === idx) resetBoletaForm();
-      renderBoletasTable();
       await saveDraftToServer();
     }
   });
 
   elBtnGenerar.addEventListener("click", runGenerate);
-  elBtnGenerarB.addEventListener("click", runGenerate);
+  elBtnMasterMain.addEventListener("click", appendToMasterWorkbook);
 
-  ["link-excel", "link-excel-b"].forEach((id) => {
-    const el = document.getElementById(id);
-    el.addEventListener("click", (e) => {
-      e.preventDefault();
-      saveGeneratedFile("excel");
-    });
+  elMasterFileInput.addEventListener("change", async () => {
+    const file = elMasterFileInput.files && elMasterFileInput.files[0];
+    if (!file) return;
+    const buffer = await file.arrayBuffer();
+    await processMasterFile(buffer, file.name, null);
   });
 
-  ["link-pdf", "link-pdf-b"].forEach((id) => {
-    const el = document.getElementById(id);
-    el.addEventListener("click", (e) => {
-      e.preventDefault();
-      saveGeneratedFile("pdf");
-    });
+  document.getElementById("link-excel").addEventListener("click", (e) => {
+    e.preventDefault();
+    saveGeneratedFile("excel");
+  });
+
+  document.getElementById("link-pdf").addEventListener("click", (e) => {
+    e.preventDefault();
+    saveGeneratedFile("pdf");
   });
 
   elBtnClear.addEventListener("click", async () => {
+    const tab = getActiveTab();
     if (
-      (state.recibos.length > 0 || state.boletas_deposito.length > 0) &&
-      !confirm("Se borraran todos los recibos y boletas guardadas. Deseas continuar?")
+      tab.recibos.length > 0 &&
+      !confirm("Se borraran todos los recibos de esta pestana. Deseas continuar?")
     ) {
       return;
     }
-    state.recibos = [];
-    state.boletas_deposito = [];
-    state.lastGenerated = null;
-    clearLocalMirror();
-    elPeriodo.value = getCurrentWeekPeriod();
-    elResultStrip.classList.add("hidden");
-    elResultStripB.classList.add("hidden");
+    tab.recibos = [];
+    tab.empresa = "";
+    tab.periodo = getCurrentWeekPeriod();
+    tab.porcentaje_comision = 7;
+    tab.lastGenerated = null;
+    tab.lastResult = null;
+    if (state.liquidaciones.length === 1) {
+      clearLocalMirror();
+    }
+    showError(elGenerateError, "");
+    showSuccess("");
+    syncTopInputsFromActiveTab();
+    renderTabs();
     renderTable();
-    renderBoletasTable();
     resetForm();
-    resetBoletaForm(false);
+    restoreResultStrip();
     await saveDraftToServer();
   });
 
-  [elEmpresa, elPeriodo, elPorcentaje].forEach((el) => {
+  [
+    [elEmpresa, "empresa"],
+    [elPeriodo, "periodo"],
+    [elPorcentaje, "porcentaje_comision"],
+  ].forEach(([el, key]) => {
     el.addEventListener("input", () => {
-      renderBoletasTable();
+      const tab = getActiveTab();
+      tab[key] = el.value;
+      renderTabs();
       scheduleDraftSave();
     });
   });
@@ -1840,12 +1645,12 @@
   // Inicializacion
   (async () => {
     elFechaCobro.value = todayDMY();
-    elBFecha.value = todayDMY();
     await loadDraftFromServer();
+    syncTopInputsFromActiveTab();
+    renderTabs();
     renderTable();
-    renderBoletasTable();
     resetForm();
-    resetBoletaForm();
+    restoreResultStrip();
     refreshHealth();
 
     // Latido ligero, guardado inmediato y senal de cierre para modo ejecutable

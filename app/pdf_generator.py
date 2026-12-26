@@ -21,12 +21,14 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from .calculations import Liquidacion, ResumenLiquidacion
+from .calculations import Liquidacion, ResumenLiquidacion, is_anticipo
 
 BLACK = colors.black
 BORDER_GRAY = colors.HexColor("#808080")
 HEADER_BG = colors.HexColor("#F2F2F2")
 FOOTER_GRAY = colors.HexColor("#555555")
+ANTICIPO_BG = colors.HexColor("#FFFBEB")
+ANTICIPO_TEXT = colors.HexColor("#92400E")
 
 
 def _fmt_q(value: Decimal) -> str:
@@ -147,6 +149,12 @@ def generar_pdf(
         parent=cell_left,
         alignment=2,
     )
+    cell_anticipo = ParagraphStyle(
+        "ClassicAnticipo",
+        parent=cell_center,
+        fontName="Helvetica-Bold",
+        textColor=ANTICIPO_TEXT,
+    )
     bold_left = ParagraphStyle(
         "ClassicBoldLeft",
         parent=cell_left,
@@ -194,8 +202,6 @@ def generar_pdf(
         0.68 * inch,  # Fecha Dep.
     ]
 
-    # Fila 0: Grupo (Periodo / FORMA DE PAGO)
-    # Fila 1: Nombres de columna
     table_data = [
         [
             Paragraph(f"Periodo: {escape(liquidacion.periodo)}", group_left),
@@ -222,16 +228,13 @@ def generar_pdf(
     ]
 
     table_style_cmds = [
-        # Fila de grupo
         ("SPAN", (0, 0), (3, 0)),
         ("SPAN", (4, 0), (8, 0)),
         ("BACKGROUND", (0, 0), (-1, 0), colors.white),
         ("BOX", (0, 0), (3, 0), 1.0, BLACK),
         ("BOX", (4, 0), (8, 0), 1.0, BLACK),
-        # Fila de encabezados de columna
         ("BACKGROUND", (0, 1), (-1, 1), HEADER_BG),
         ("GRID", (0, 1), (-1, 1), 0.8, BLACK),
-        # Estilos generales
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, 1), 4),
         ("BOTTOMPADDING", (0, 0), (-1, 1), 4),
@@ -242,6 +245,9 @@ def generar_pdf(
     row_cursor = 2
     for recibo in liquidacion.recibos:
         start_row = row_cursor
+        doc_display = recibo.documentos if recibo.documentos else "-"
+        doc_is_anticipo = is_anticipo(recibo.documentos)
+        doc_style = cell_anticipo if doc_is_anticipo else cell_center
 
         for p_idx, pago in enumerate(recibo.pagos):
             row = [
@@ -250,7 +256,7 @@ def generar_pdf(
                 if p_idx == 0
                 else "",
                 Paragraph(escape(recibo.cliente), cell_left) if p_idx == 0 else "",
-                Paragraph(escape(recibo.documentos), cell_center) if p_idx == 0 else "",
+                Paragraph(escape(doc_display), doc_style) if p_idx == 0 else "",
                 Paragraph(_fmt_q(pago.monto), cell_right),
                 Paragraph(
                     escape(
@@ -268,12 +274,15 @@ def generar_pdf(
             row_cursor += 1
 
         end_row = row_cursor - 1
+        if doc_is_anticipo:
+            table_style_cmds.append(
+                ("BACKGROUND", (3, start_row), (3, end_row), ANTICIPO_BG)
+            )
         if end_row > start_row:
             for col_i in range(4):
                 table_style_cmds.append(
                     ("SPAN", (col_i, start_row), (col_i, end_row))
                 )
-            # Evitar partir un recibo con pagos divididos entre dos paginas Carta
             table_style_cmds.append(
                 ("NOSPLIT", (0, start_row), (-1, end_row))
             )
@@ -290,7 +299,6 @@ def generar_pdf(
             ]
         )
 
-    # Fila total de la tabla principal
     total_row_idx = row_cursor
     table_data.append(
         [
@@ -325,7 +333,7 @@ def generar_pdf(
     main_table.setStyle(TableStyle(table_style_cmds))
     elements.append(main_table)
 
-    # Resumen financiero compacto alineado a la derecha, sin banner oscuro ni firmas
+    # Resumen financiero: Efectivo recibido -> Comision -> Total Efectivo
     summary_rows = [
         [
             Paragraph("Efectivo recibido", cell_left),
@@ -336,7 +344,7 @@ def generar_pdf(
             Paragraph(_fmt_q(resumen.comision), cell_right),
         ],
         [
-            Paragraph("Total a depositar", bold_left),
+            Paragraph("Total Efectivo", bold_left),
             Paragraph(_fmt_q(resumen.total_a_depositar), bold_right),
         ],
     ]
@@ -372,108 +380,6 @@ def generar_pdf(
 
     summary_table.setStyle(TableStyle(summary_style))
     elements.append(KeepTogether([Spacer(1, 0.16 * inch), summary_table]))
-
-    # Seccion de boletas de deposito y cuadre de efectivo (solo si hay boletas)
-    if liquidacion.boletas_deposito:
-        bol_col_widths = [
-            0.45 * inch,  # No.
-            0.75 * inch,  # Fecha
-            1.65 * inch,  # Banco
-            2.85 * inch,  # Correlativo / Boleta(s)
-            0.60 * inch,  # Dest.
-            1.50 * inch,  # Monto
-        ]
-        bol_data = [
-            [
-                Paragraph("BOLETAS DE DEPOSITO - CUADRE DE EFECTIVO", group_center),
-                "",
-                "",
-                "",
-                "",
-                "",
-            ],
-            [
-                Paragraph("No.", hdr_style),
-                Paragraph("Fecha", hdr_style),
-                Paragraph("Banco", hdr_style),
-                Paragraph("Correlativo / Boleta(s)", hdr_style),
-                Paragraph("Dest.", hdr_style),
-                Paragraph("Monto", hdr_style),
-            ],
-        ]
-        bol_style = [
-            ("SPAN", (0, 0), (5, 0)),
-            ("BOX", (0, 0), (5, 0), 1.0, BLACK),
-            ("BACKGROUND", (0, 0), (-1, 0), colors.white),
-            ("BACKGROUND", (0, 1), (-1, 1), HEADER_BG),
-            ("GRID", (0, 1), (-1, 1), 0.8, BLACK),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, 1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, 1), 4),
-            ("LEFTPADDING", (0, 0), (-1, -1), 4),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-        ]
-
-        b_cursor = 2
-        for b_idx, boleta in enumerate(liquidacion.boletas_deposito, start=1):
-            bol_data.append(
-                [
-                    Paragraph(str(b_idx), cell_center),
-                    Paragraph(_fmt_date(boleta.fecha_deposito), cell_center),
-                    Paragraph(escape(boleta.banco_cuenta), cell_left),
-                    Paragraph(escape(boleta.correlativo), cell_center),
-                    Paragraph(escape(boleta.destino or ""), cell_center),
-                    Paragraph(_fmt_q(boleta.monto), cell_right),
-                ]
-            )
-            b_cursor += 1
-
-        last_bol_data_row = b_cursor - 1
-        bol_style.extend(
-            [
-                ("INNERGRID", (0, 2), (-1, last_bol_data_row), 0.4, BORDER_GRAY),
-                ("LINEBEFORE", (0, 2), (0, last_bol_data_row), 1.0, BLACK),
-                ("LINEAFTER", (-1, 2), (-1, last_bol_data_row), 1.0, BLACK),
-                ("TOPPADDING", (0, 2), (-1, last_bol_data_row), 3),
-                ("BOTTOMPADDING", (0, 2), (-1, last_bol_data_row), 3),
-            ]
-        )
-
-        estado_map = {
-            "cuadrado": "CUADRADO",
-            "faltante": "FALTA DEPOSITAR",
-            "excedente": "EXCEDENTE",
-        }
-        estado_texto = estado_map.get(resumen.estado_cuadre, "CUADRADO")
-        bol_tot_idx = b_cursor
-        bol_data.append(
-            [
-                Paragraph(str(len(liquidacion.boletas_deposito)), bold_right),
-                Paragraph(f"TOTAL DEPOSITADO ({estado_texto})", bold_right),
-                "",
-                "",
-                "",
-                Paragraph(_fmt_q(resumen.total_depositado_boletas), bold_right),
-            ]
-        )
-        bol_style.extend(
-            [
-                ("SPAN", (1, bol_tot_idx), (4, bol_tot_idx)),
-                ("BACKGROUND", (0, bol_tot_idx), (-1, bol_tot_idx), HEADER_BG),
-                ("LINEABOVE", (0, bol_tot_idx), (-1, bol_tot_idx), 1.0, BLACK),
-                ("LINEBELOW", (0, bol_tot_idx), (-1, bol_tot_idx), 1.5, BLACK),
-                ("LINEBEFORE", (0, bol_tot_idx), (0, bol_tot_idx), 1.0, BLACK),
-                ("LINEAFTER", (-1, bol_tot_idx), (-1, bol_tot_idx), 1.0, BLACK),
-                ("INNERGRID", (0, bol_tot_idx), (-1, bol_tot_idx), 0.4, BORDER_GRAY),
-                ("TOPPADDING", (0, bol_tot_idx), (-1, bol_tot_idx), 4),
-                ("BOTTOMPADDING", (0, bol_tot_idx), (-1, bol_tot_idx), 4),
-            ]
-        )
-
-        bol_table = Table(bol_data, colWidths=bol_col_widths, repeatRows=2)
-        bol_table.setStyle(TableStyle(bol_style))
-        elements.append(Spacer(1, 0.16 * inch))
-        elements.append(bol_table)
 
     def make_canvas(*args, **kwargs):
         return _NumberedCanvas(*args, gen_stamp=gen_stamp, **kwargs)

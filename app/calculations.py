@@ -1,4 +1,4 @@
-"""Lógica de validación y cálculo exacto para liquidaciones."""
+"""Logica de validacion y calculo exacto para liquidaciones."""
 
 from __future__ import annotations
 
@@ -8,13 +8,18 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 FORMAS_PAGO_VALIDAS = ("Efectivo", "Cheque", "Deposito", "Transferencia")
-DESTINOS_VALIDOS = ("KM", "DG", "DJG")
 BANCOS_VALIDOS = ("BI", "Banrural", "GYT")
 DESTINOS_POR_FORMA = {
     "Cheque": ("KM", "SA"),
     "Deposito": ("KM", "DG", "DJG", "SA"),
     "Transferencia": ("KM", "DG", "DJG", "SA"),
 }
+
+TWO_PLACES = Decimal("0.01")
+
+
+def _round2(value: Decimal) -> Decimal:
+    return value.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
 
 
 def _normalize_banco(raw: str, field_name: str) -> str:
@@ -38,12 +43,6 @@ def _normalize_banco(raw: str, field_name: str) -> str:
             f"{field_name}: banco invalido '{raw}'. Opciones: BI, Banrural o GYT."
         )
     return mapping[key]
-
-TWO_PLACES = Decimal("0.01")
-
-
-def _round2(value: Decimal) -> Decimal:
-    return value.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
 
 
 def _normalize_forma_pago(raw: str) -> str:
@@ -81,6 +80,11 @@ def _parse_date(raw: str, field_name: str, required: bool = True) -> str:
     )
 
 
+def is_anticipo(documentos: str) -> bool:
+    """Indica si el campo de documentos cancelados corresponde a un ANTICIPO."""
+    return (documentos or "").strip().upper() == "ANTICIPO"
+
+
 @dataclass
 class Pago:
     monto: Decimal
@@ -101,16 +105,6 @@ class Recibo:
 
 
 @dataclass
-class BoletaDeposito:
-    cantidad_boletas: int
-    monto: Decimal
-    banco_cuenta: str
-    correlativo: str
-    destino: str = ""
-    fecha_deposito: str = ""
-
-
-@dataclass
 class ResumenLiquidacion:
     total_montos: Decimal
     porcentaje_comision: Decimal
@@ -122,10 +116,6 @@ class ResumenLiquidacion:
     total_recibos: int
     total_pagos: int
     totales_por_forma: dict[str, Decimal]
-    total_depositado_boletas: Decimal = Decimal("0.00")
-    total_boletas_count: int = 0
-    diferencia_cuadre: Decimal = Decimal("0.00")
-    estado_cuadre: str = "cuadrado"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -141,10 +131,6 @@ class ResumenLiquidacion:
             "totales_por_forma": {
                 k: float(v) for k, v in self.totales_por_forma.items()
             },
-            "total_depositado_boletas": float(self.total_depositado_boletas),
-            "total_boletas_count": self.total_boletas_count,
-            "diferencia_cuadre": float(self.diferencia_cuadre),
-            "estado_cuadre": self.estado_cuadre,
         }
 
 
@@ -154,7 +140,6 @@ class Liquidacion:
     periodo: str
     porcentaje_comision: Decimal
     recibos: list[Recibo]
-    boletas_deposito: list[BoletaDeposito] = field(default_factory=list)
 
 
 def parse_liquidacion(payload: dict[str, Any]) -> Liquidacion:
@@ -210,11 +195,8 @@ def parse_liquidacion(payload: dict[str, Any]) -> Liquidacion:
                 f"Recibo {correlativo}: el nombre del cliente es obligatorio."
             )
 
+        # Documentos cancelados es opcional (si queda vacio se mostrara "-")
         documentos = str(item.get("documentos") or "").strip()
-        if not documentos:
-            raise ValueError(
-                f"Recibo {correlativo}: los documentos cancelados son obligatorios."
-            )
 
         raw_pagos = item.get("pagos")
         if not isinstance(raw_pagos, list) or len(raw_pagos) == 0:
@@ -296,83 +278,16 @@ def parse_liquidacion(payload: dict[str, Any]) -> Liquidacion:
             )
         )
 
-    raw_boletas = payload.get("boletas_deposito") or []
-    if not isinstance(raw_boletas, list):
-        raise ValueError("La lista de boletas de deposito debe ser un arreglo.")
-
-    boletas_deposito: list[BoletaDeposito] = []
-    for b_idx, b_item in enumerate(raw_boletas, start=1):
-        if not isinstance(b_item, dict):
-            raise ValueError(f"Boleta de deposito #{b_idx}: formato invalido.")
-
-        raw_cant = b_item.get("cantidad_boletas", 1)
-        try:
-            cantidad_boletas = int(str(raw_cant).strip())
-            if cantidad_boletas < 1:
-                raise ValueError
-        except (ValueError, TypeError) as exc:
-            raise ValueError(
-                f"Boleta de deposito #{b_idx}: la cantidad debe ser un entero mayor o igual a 1."
-            ) from exc
-
-        raw_b_monto = str(b_item.get("monto") or "").replace(",", "").strip()
-        try:
-            b_monto = _round2(Decimal(raw_b_monto))
-        except (InvalidOperation, TypeError) as exc:
-            raise ValueError(
-                f"Boleta de deposito #{b_idx}: monto invalido."
-            ) from exc
-
-        if b_monto <= 0:
-            raise ValueError(
-                f"Boleta de deposito #{b_idx}: el monto debe ser mayor a 0."
-            )
-
-        banco_cuenta = _normalize_banco(
-            str(b_item.get("banco_cuenta") or ""),
-            f"Boleta de deposito #{b_idx}",
-        )
-
-        b_correlativo = str(b_item.get("correlativo") or "").strip()
-        if not b_correlativo:
-            raise ValueError(
-                f"Boleta de deposito #{b_idx}: el correlativo o numero de boleta es obligatorio."
-            )
-
-        b_destino = str(b_item.get("destino") or "").strip().upper()
-        if b_destino and b_destino not in DESTINOS_VALIDOS:
-            raise ValueError(
-                f"Boleta de deposito #{b_idx}: destino invalido. Use KM, DG, DJG o dejelo vacio."
-            )
-
-        b_fecha = _parse_date(
-            str(b_item.get("fecha_deposito") or ""),
-            f"Fecha de deposito (boleta #{b_idx})",
-            required=True,
-        )
-
-        boletas_deposito.append(
-            BoletaDeposito(
-                cantidad_boletas=cantidad_boletas,
-                monto=b_monto,
-                banco_cuenta=banco_cuenta,
-                correlativo=b_correlativo,
-                destino=b_destino,
-                fecha_deposito=b_fecha,
-            )
-        )
-
     return Liquidacion(
         empresa=empresa,
         periodo=periodo,
         porcentaje_comision=porcentaje_comision,
         recibos=recibos,
-        boletas_deposito=boletas_deposito,
     )
 
 
 def calcular_resumen(liquidacion: Liquidacion) -> ResumenLiquidacion:
-    """Calcula totales, comision, efectivo, total a depositar y cuadre de boletas."""
+    """Calcula totales, comision, efectivo y total a depositar con precision Decimal."""
     total_montos = Decimal("0.00")
     totales_por_forma: dict[str, Decimal] = {
         forma: Decimal("0.00") for forma in FORMAS_PAGO_VALIDAS
@@ -400,18 +315,6 @@ def calcular_resumen(liquidacion: Liquidacion) -> ResumenLiquidacion:
         total_a_depositar = Decimal("0.00")
         saldo_comision_pendiente = _round2(comision - total_efectivo)
 
-    total_depositado_boletas = _round2(
-        sum((b.monto for b in liquidacion.boletas_deposito), Decimal("0.00"))
-    )
-    total_boletas_count = sum(b.cantidad_boletas for b in liquidacion.boletas_deposito)
-    diferencia_cuadre = _round2(total_a_depositar - total_depositado_boletas)
-    if diferencia_cuadre == Decimal("0.00"):
-        estado_cuadre = "cuadrado"
-    elif diferencia_cuadre > Decimal("0.00"):
-        estado_cuadre = "faltante"
-    else:
-        estado_cuadre = "excedente"
-
     return ResumenLiquidacion(
         total_montos=total_montos,
         porcentaje_comision=liquidacion.porcentaje_comision,
@@ -423,8 +326,4 @@ def calcular_resumen(liquidacion: Liquidacion) -> ResumenLiquidacion:
         total_recibos=len(liquidacion.recibos),
         total_pagos=total_pagos,
         totales_por_forma={k: _round2(v) for k, v in totales_por_forma.items()},
-        total_depositado_boletas=total_depositado_boletas,
-        total_boletas_count=total_boletas_count,
-        diferencia_cuadre=diferencia_cuadre,
-        estado_cuadre=estado_cuadre,
     )

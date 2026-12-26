@@ -1,15 +1,16 @@
-"""Generador de archivo Excel (.xlsx) con formato contable clasico."""
+"""Generador de archivo Excel (.xlsx) con formato contable clasico y soporte de archivo maestro."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-from .calculations import Liquidacion, ResumenLiquidacion
+from .calculations import Liquidacion, ResumenLiquidacion, is_anticipo
 
 CURRENCY_FMT = '_-"Q"* #,##0.00_-;\\-"Q"* #,##0.00_-;_-"Q"* "-"??_-;_-@_-'
 DATE_FMT = "dd/mm/yyyy"
@@ -22,19 +23,27 @@ def _parse_date_obj(iso_date: str):
     return datetime.strptime(iso_date, "%Y-%m-%d").date()
 
 
-def generar_excel(
+def _safe_sheet_title(raw_title: str, existing_titles: set[str] | None = None) -> str:
+    """Construye un nombre de hoja valido para Excel (max 31 chars) evitando colisiones."""
+    cleaned = "".join(ch for ch in (raw_title or "") if ch not in r"[]:*?/\\").strip()
+    base = (cleaned or "Liquidacion")[:31]
+    if not existing_titles or base not in existing_titles:
+        return base
+
+    for idx in range(2, 100):
+        suffix = f" ({idx})"
+        candidate = f"{base[: 31 - len(suffix)].rstrip()}{suffix}"
+        if candidate not in existing_titles:
+            return candidate
+    return f"{base[:25]}_{datetime.now().strftime('%H%M%S')}"[:31]
+
+
+def _escribir_hoja_liquidacion(
+    ws,
     liquidacion: Liquidacion,
     resumen: ResumenLiquidacion,
-    output_path: Path,
-) -> Path:
-    """Genera el archivo .xlsx en formato contable clasico (carta vertical) con formulas reales."""
-    wb = Workbook()
-    ws = wb.active
-
-    safe_sheet = "".join(
-        ch for ch in f"Liq {liquidacion.periodo}" if ch not in r"[]:*?/\\"
-    ).strip()
-    ws.title = (safe_sheet or "Liquidacion")[:31]
+) -> None:
+    """Escribe la liquidacion completa con formulas y formato contable en la hoja indicada."""
     ws.views.sheetView[0].showGridLines = True
 
     font_name = "Arial"
@@ -42,6 +51,8 @@ def generar_excel(
     inner_gray = "808080"
     header_fill = PatternFill("solid", fgColor="F2F2F2")
     white_fill = PatternFill("solid", fgColor="FFFFFF")
+    anticipo_fill = PatternFill("solid", fgColor="FFFBEB")
+    anticipo_color = "92400E"
 
     thin_gray = Side(style="thin", color=inner_gray)
     thin_black = Side(style="thin", color=black)
@@ -126,6 +137,8 @@ def generar_excel(
     for recibo in liquidacion.recibos:
         start_row = current_row
         fecha_cobro_dt = _parse_date_obj(recibo.fecha_cobro)
+        doc_display = recibo.documentos if recibo.documentos else "-"
+        doc_is_anticipo = is_anticipo(recibo.documentos)
 
         for p_idx, pago in enumerate(recibo.pagos):
             ws.row_dimensions[current_row].height = 18
@@ -148,7 +161,7 @@ def generar_excel(
                 )
 
                 c_doc = ws[f"E{current_row}"]
-                c_doc.value = recibo.documentos
+                c_doc.value = doc_display
                 c_doc.alignment = Alignment(
                     horizontal="center", vertical="center", wrap_text=True
                 )
@@ -186,8 +199,14 @@ def generar_excel(
 
             for col_idx in range(2, 11):
                 c = ws.cell(row=current_row, column=col_idx)
-                c.font = Font(name=font_name, size=9.5, color=black)
-                c.fill = white_fill
+                if col_idx == 5 and doc_is_anticipo:
+                    c.font = Font(
+                        name=font_name, size=9.5, bold=True, color=anticipo_color
+                    )
+                    c.fill = anticipo_fill
+                else:
+                    c.font = Font(name=font_name, size=9.5, color=black)
+                    c.fill = white_fill
                 c.border = Border(
                     left=med_black if col_idx == 2 else thin_gray,
                     right=med_black if col_idx == 10 else thin_gray,
@@ -229,7 +248,7 @@ def generar_excel(
             bottom=double_black if col_idx == 6 else med_black,
         )
 
-    # Bloque de resumen financiero (sin encabezado oscuro ni firmas)
+    # Bloque de resumen financiero: Efectivo recibido -> Comision -> Total Efectivo
     summary_start = total_row + 2
     pct_ratio = liquidacion.porcentaje_comision / Decimal("100")
 
@@ -252,7 +271,7 @@ def generar_excel(
         ),
         (
             dep_row,
-            "Total a depositar",
+            "Total Efectivo",
             f"=IF(F{ef_row}>=F{com_row}, F{ef_row}-F{com_row}, 0)",
             True,
         ),
@@ -309,142 +328,6 @@ def generar_excel(
                 bottom=bot_side,
             )
 
-    # Seccion de boletas de deposito y cuadre de efectivo (solo si hay boletas)
-    if liquidacion.boletas_deposito:
-        bol_title_row = last_sum_row + 2
-        ws.row_dimensions[bol_title_row].height = 20
-        ws.merge_cells(f"B{bol_title_row}:J{bol_title_row}")
-        bt_cell = ws[f"B{bol_title_row}"]
-        bt_cell.value = "BOLETAS DE DEPOSITO - CUADRE DE EFECTIVO"
-        bt_cell.font = Font(name=font_name, size=10, bold=True, color=black)
-        bt_cell.alignment = Alignment(horizontal="center", vertical="center")
-        for col_idx in range(2, 11):
-            c = ws.cell(row=bol_title_row, column=col_idx)
-            c.fill = white_fill
-            c.border = Border(
-                left=med_black if col_idx == 2 else None,
-                right=med_black if col_idx == 10 else None,
-                top=med_black,
-                bottom=med_black,
-            )
-
-        bol_hdr_row = bol_title_row + 1
-        ws.row_dimensions[bol_hdr_row].height = 22
-        ws.merge_cells(f"D{bol_hdr_row}:E{bol_hdr_row}")
-        ws.merge_cells(f"G{bol_hdr_row}:I{bol_hdr_row}")
-        bol_headers = [
-            ("B", "No."),
-            ("C", "Fecha"),
-            ("D", "Banco"),
-            ("F", "Monto"),
-            ("G", "Correlativo / Boleta(s)"),
-            ("J", "Dest."),
-        ]
-        for col_letter, label in bol_headers:
-            hc = ws[f"{col_letter}{bol_hdr_row}"]
-            hc.value = label
-            hc.font = Font(name=font_name, size=9.5, bold=True, color=black)
-            hc.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        for col_idx in range(2, 11):
-            c = ws.cell(row=bol_hdr_row, column=col_idx)
-            c.fill = header_fill
-            is_left_grp = col_idx in (2, 3, 4, 6, 7, 10)
-            is_right_grp = col_idx in (2, 3, 5, 6, 9, 10)
-            c.border = Border(
-                left=med_black if col_idx == 2 else (med_black if is_left_grp else None),
-                right=med_black if col_idx == 10 else (med_black if is_right_grp else None),
-                top=med_black,
-                bottom=med_black,
-            )
-
-        first_bol_row = bol_hdr_row + 1
-        cur_bol_row = first_bol_row
-        for b_idx, boleta in enumerate(liquidacion.boletas_deposito, start=1):
-            ws.row_dimensions[cur_bol_row].height = 18
-            ws.merge_cells(f"D{cur_bol_row}:E{cur_bol_row}")
-            ws.merge_cells(f"G{cur_bol_row}:I{cur_bol_row}")
-
-            c_num_bol = ws[f"B{cur_bol_row}"]
-            c_num_bol.value = b_idx
-            c_num_bol.number_format = INT_FMT
-            c_num_bol.alignment = Alignment(horizontal="center", vertical="center")
-
-            c_bfec = ws[f"C{cur_bol_row}"]
-            c_bfec.value = _parse_date_obj(boleta.fecha_deposito)
-            c_bfec.number_format = DATE_FMT
-            c_bfec.alignment = Alignment(horizontal="center", vertical="center")
-
-            c_banco = ws[f"D{cur_bol_row}"]
-            c_banco.value = boleta.banco_cuenta
-            c_banco.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-
-            c_bmonto = ws[f"F{cur_bol_row}"]
-            c_bmonto.value = float(boleta.monto)
-            c_bmonto.number_format = CURRENCY_FMT
-            c_bmonto.alignment = Alignment(horizontal="right", vertical="center")
-
-            c_bcorr = ws[f"G{cur_bol_row}"]
-            c_bcorr.value = boleta.correlativo
-            c_bcorr.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-            c_bdest = ws[f"J{cur_bol_row}"]
-            c_bdest.value = boleta.destino or ""
-            c_bdest.alignment = Alignment(horizontal="center", vertical="center")
-
-            for col_idx in range(2, 11):
-                c = ws.cell(row=cur_bol_row, column=col_idx)
-                c.font = Font(name=font_name, size=9.5, color=black)
-                c.fill = white_fill
-                c.border = Border(
-                    left=med_black if col_idx == 2 else (thin_gray if col_idx in (3, 4, 6, 7, 10) else None),
-                    right=med_black if col_idx == 10 else (thin_gray if col_idx in (2, 3, 5, 6, 9) else None),
-                    top=thin_gray,
-                    bottom=thin_gray,
-                )
-
-            cur_bol_row += 1
-
-        last_bol_row = cur_bol_row - 1
-        bol_total_row = last_bol_row + 1
-        ws.row_dimensions[bol_total_row].height = 20
-        ws.merge_cells(f"C{bol_total_row}:E{bol_total_row}")
-        ws.merge_cells(f"G{bol_total_row}:J{bol_total_row}")
-
-        c_tcant = ws[f"B{bol_total_row}"]
-        c_tcant.value = f"=COUNT(B{first_bol_row}:B{last_bol_row})"
-        c_tcant.number_format = INT_FMT
-        c_tcant.font = Font(name=font_name, size=9.5, bold=True, color=black)
-        c_tcant.alignment = Alignment(horizontal="center", vertical="center")
-
-        c_tlbl = ws[f"C{bol_total_row}"]
-        c_tlbl.value = "TOTAL DEPOSITADO"
-        c_tlbl.font = Font(name=font_name, size=9.5, bold=True, color=black)
-        c_tlbl.alignment = Alignment(horizontal="right", vertical="center")
-
-        c_tmonto = ws[f"F{bol_total_row}"]
-        c_tmonto.value = f"=SUM(F{first_bol_row}:F{last_bol_row})"
-        c_tmonto.number_format = CURRENCY_FMT
-        c_tmonto.font = Font(name=font_name, size=9.5, bold=True, color=black)
-        c_tmonto.alignment = Alignment(horizontal="right", vertical="center")
-
-        c_testado = ws[f"G{bol_total_row}"]
-        c_testado.value = (
-            f'=IF(ROUND(F{dep_row}-F{bol_total_row},2)=0,"CUADRADO",'
-            f'IF(F{dep_row}-F{bol_total_row}>0,"FALTA DEPOSITAR","EXCEDENTE"))'
-        )
-        c_testado.font = Font(name=font_name, size=9.5, bold=True, color=black)
-        c_testado.alignment = Alignment(horizontal="center", vertical="center")
-
-        for col_idx in range(2, 11):
-            c = ws.cell(row=bol_total_row, column=col_idx)
-            c.fill = header_fill
-            c.border = Border(
-                left=med_black if col_idx == 2 else (thin_gray if col_idx in (3, 6, 7) else None),
-                right=med_black if col_idx == 10 else (thin_gray if col_idx in (2, 5, 6) else None),
-                top=thin_black,
-                bottom=double_black,
-            )
-
     # Anchos proporcionados para Carta vertical
     col_widths = {
         "A": 2.5,
@@ -473,6 +356,45 @@ def generar_excel(
     ws.page_margins.top = 0.4
     ws.page_margins.bottom = 0.4
 
+
+def generar_excel(
+    liquidacion: Liquidacion,
+    resumen: ResumenLiquidacion,
+    output_path: Path,
+) -> Path:
+    """Genera el archivo .xlsx individual en formato contable clasico."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = _safe_sheet_title(f"Liq {liquidacion.periodo}")
+    _escribir_hoja_liquidacion(ws, liquidacion, resumen)
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(output_path)
     return output_path
+
+
+def agregar_hoja_a_maestro(
+    master_bytes: bytes,
+    liquidacion: Liquidacion,
+    resumen: ResumenLiquidacion,
+) -> tuple[bytes, str]:
+    """Agrega una nueva hoja al archivo maestro .xlsx y devuelve (bytes_actualizados, nombre_hoja)."""
+    wb = load_workbook(BytesIO(master_bytes))
+    existing = set(wb.sheetnames)
+    raw_name = f"{liquidacion.empresa} {liquidacion.periodo}".strip()
+    sheet_name = _safe_sheet_title(raw_name, existing_titles=existing)
+
+    ws = wb.create_sheet(title=sheet_name)
+    _escribir_hoja_liquidacion(ws, liquidacion, resumen)
+
+    for sheet in wb.worksheets:
+        if sheet.views.sheetView:
+            sheet.views.sheetView[0].tabSelected = False
+    if ws.views.sheetView:
+        ws.views.sheetView[0].tabSelected = True
+    wb.active = wb.index(ws)
+
+    out = BytesIO()
+    wb.save(out)
+    wb.close()
+    return out.getvalue(), sheet_name
